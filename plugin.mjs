@@ -16,7 +16,7 @@ const IMPORT_FROMS = {
   en: "QuWork Plus account UTF-8 JSON (llmToken required; token/phone/uid/expire optional; object, array, version:1 container or NDJSON)",
 }
 
-export async function QuWorkPlusPlugin(input = {}, options = {}) {
+export const QuWorkPlusPlugin = async (input = {}, options = {}) => {
   const configDir = String(input?.directory ?? options?.configDir ?? "").trim()
   const log = input?.client?.app?.log
     ? { warn: (message) => input.client.app.log({ body: { service: ID, level: "warn", message } }) }
@@ -40,8 +40,13 @@ export async function QuWorkPlusPlugin(input = {}, options = {}) {
     config(cfg) {
       if (!cfg || typeof cfg !== "object") return
       cfg.provider ??= {}
-      const prior = cfg.provider[ID] ?? {}
-      cfg.provider[ID] = { ...prior, name: prior.name || "QuWork Plus", baseURL: api, options: { ...(prior.options ?? {}), baseURL: api } }
+      const provider = cfg.provider[ID] ??= {}
+      provider.name ??= "QuWork Plus"
+      provider.npm ??= "@ai-sdk/openai-compatible"
+      provider.api ??= api
+      provider.baseURL ??= api
+      provider.options ??= {}
+      provider.options.baseURL ??= api
     },
     auth: {
       provider: ID,
@@ -59,7 +64,7 @@ export async function QuWorkPlusPlugin(input = {}, options = {}) {
   }
 }
 
-export async function QuWorkPlusWorkspace(input = {}, options = {}) {
+export const QuWorkPlusWorkspace = async (input = {}, options = {}) => {
   const { startWorkspace } = await import("./console/server.mjs")
   let autoRefresh
   try {

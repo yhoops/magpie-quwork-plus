@@ -5,7 +5,8 @@ import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
 
-const archive = resolve(process.argv[2] ?? "artifacts/magpie-quwork-plus-1.0.0.tgz")
+const sourceManifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
+const archive = resolve(process.argv[2] ?? `artifacts/${sourceManifest.name}-${sourceManifest.version}.tgz`)
 const temporary = mkdtempSync(join(tmpdir(), "quwork-plus-packed-"))
 const extracted = join(temporary, "extracted")
 const directory = join(temporary, "accounts")

@@ -1,7 +1,14 @@
 {
   "name": "magpie-quwork-plus",
-  "version": "1.0.0",
-  "description": "Independent QuWork provider and local account workspace for Magpie",
+  "version": "1.0.1",
+  "description": "Magpie provider plugin for QuWork models, multi-account sign-in, credits and benefits.",
+  "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-plugin", "auth", "provider", "quwork"],
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/yhoops/magpie-quwork-plus.git"
+  },
+  "homepage": "https://github.com/yhoops/magpie-quwork-plus#readme",
+  "bugs": { "url": "https://github.com/yhoops/magpie-quwork-plus/issues" },
   "type": "module",
   "main": "./plugin.mjs",
   "exports": "./plugin.mjs",
@@ -17,6 +24,7 @@
   },
   "magpie": {
     "name": "QuWork Plus",
+    "icon": "https://raw.githubusercontent.com/yhoops/magpie-quwork-plus/main/assets/readme/logo.svg",
     "maxConcurrency": 4,
     "summary": {
       "en": "Independent multi-account workspace, model routing, credits, invitations and benefits.",

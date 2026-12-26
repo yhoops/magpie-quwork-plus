@@ -1,0 +1,7 @@
+node_modules/
+.claude/
+artifacts/
+*.tgz
+*.log
+quwork-plus-*.json
+plugin-auth.json

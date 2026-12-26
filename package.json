@@ -1,0 +1,37 @@
+{
+  "name": "magpie-quwork-plus",
+  "version": "1.0.0",
+  "description": "Independent QuWork provider and local account workspace for Magpie",
+  "type": "module",
+  "main": "./plugin.mjs",
+  "exports": "./plugin.mjs",
+  "files": ["plugin.mjs", "core", "console", "assets/readme", "README.md", "VALIDATION.md", "NOTICE", "LICENSE"],
+  "license": "MIT",
+  "engines": { "node": "^22.19.0 || >=24.0.0" },
+  "scripts": {
+    "test": "node --test tests/*.test.mjs",
+    "preview": "node tools/preview.mjs",
+    "audit:size": "node tools/size-audit.mjs",
+    "verify:package": "node tools/check-package.mjs",
+    "verify:artifact": "node tools/smoke-package.mjs"
+  },
+  "magpie": {
+    "name": "QuWork Plus",
+    "maxConcurrency": 4,
+    "summary": {
+      "en": "Independent multi-account workspace, model routing, credits, invitations and benefits.",
+      "zh": "独立账号工作台、模型路由、积分、邀请与权益。"
+    },
+    "page": {
+      "title": "QuWork Plus 工作台",
+      "titles": { "zh": "QuWork Plus 工作台", "zh-TW": "QuWork Plus 工作台" },
+      "file": "console/entry.html",
+      "service": { "port": 4492, "option": "port" }
+    },
+    "options": {
+      "baseUrl": "https://llm.quwork.cn/v1",
+      "platformBaseUrl": "https://llm.rrzu.com",
+      "port": 4492
+    }
+  }
+}

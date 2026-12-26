@@ -1,0 +1,184 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="light dark">
+  <title>账号 · QuWork Plus 控制台</title>
+  <link rel="stylesheet" href="./workspace.css">
+</head>
+<body>
+  <a class="skip" href="#main">跳到主要内容</a>
+  <div class="shell">
+    <aside class="rail">
+      <div class="brand">
+        <svg class="mark" viewBox="0 0 32 32" aria-hidden="true" focusable="false"><rect x="2" y="2" width="28" height="28" rx="8" fill="currentColor"/><path d="M13 8h6v5h5v6h-5v5h-6v-5H8v-6h5z" fill="#fff"/><circle cx="25" cy="7" r="2.6" fill="var(--bg)"/></svg>
+        <span class="brand-name">QuWork <em>Plus</em></span>
+      </div>
+      <nav class="nav" aria-label="主导航">
+        <button type="button" class="nav-item" data-act="nav" data-page="accounts" aria-current="page"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="4" width="7" height="7" rx="1.5"/><rect x="13" y="4" width="7" height="7" rx="1.5"/><rect x="4" y="13" width="7" height="7" rx="1.5"/><rect x="13" y="13" width="7" height="7" rx="1.5"/></svg>账号</button>
+        <button type="button" class="nav-item" data-act="nav" data-page="invite"><svg viewBox="0 0 24 24" aria-hidden="true"><rect x="4" y="6" width="16" height="12" rx="3"/><path d="M4 12h16"/></svg>邀请</button>
+        <button type="button" class="nav-item" data-act="nav" data-page="benefit"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3l8 9-8 9-8-9z"/><path d="M8 12h8"/></svg>权益</button>
+        <button type="button" class="nav-item" data-act="nav" data-page="settings"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 8h16M4 16h16"/><circle cx="9" cy="8" r="2.2"/><circle cx="15" cy="16" r="2.2"/></svg>设置</button>
+      </nav>
+      <p class="rail-note">本机面板 127.0.0.1<br>账号与令牌只在本机处理</p>
+    </aside>
+
+    <main id="main" class="work" tabindex="-1">
+      <header class="top">
+        <div><h1 id="page-title">账号</h1><p id="page-lead" class="lead"></p></div>
+        <p id="busy" class="busy" role="status" aria-live="polite"></p>
+      </header>
+      <div id="log" class="log" role="status" aria-live="polite" hidden></div>
+
+      <section class="page" id="page-accounts" aria-labelledby="page-title">
+        <div class="bar">
+          <label class="field"><span>搜索账号</span><input id="acct-search" type="search" placeholder="账号 ID、手机号或 Key" autocomplete="off"></label>
+          <label class="field"><span>排序</span>
+            <select id="acct-sort">
+              <option value="default">默认顺序</option>
+              <option value="account">账号标识</option>
+              <option value="expire">到期时间（早→晚）</option>
+              <option value="balance">余额（高→低）</option>
+            </select>
+          </label>
+        </div>
+        <div class="actions" role="group" aria-label="账号操作">
+          <button type="button" class="btn primary" id="btn-refresh-selected" data-act="refreshSelected">刷新所选额度</button>
+          <button type="button" class="btn" id="btn-refresh-all" data-act="refreshAll">全量刷新额度</button>
+          <button type="button" class="btn" id="btn-models" data-act="models">刷新模型目录</button>
+          <button type="button" class="btn" id="btn-import-toggle" data-act="toggleImport" aria-expanded="false" aria-controls="import-panel">导入 JSON</button>
+          <button type="button" class="btn danger" id="btn-delete" data-act="askDelete">删除所选</button>
+        </div>
+        <div id="delete-confirm" class="confirm" role="group" aria-label="删除确认" hidden>
+          <p id="delete-text"></p>
+          <div class="actions">
+            <button type="button" class="btn danger" id="btn-delete-confirm" data-act="confirmDelete">确认删除</button>
+            <button type="button" class="btn" data-act="cancelDelete">取消</button>
+          </div>
+        </div>
+        <div id="import-panel" class="drawer" hidden>
+          <label class="field"><span>导入内容（JSON 单项、数组、version1 容器、NDJSON 或裸 JSON 字符串）</span><textarea id="import-text" rows="4" spellcheck="false" placeholder='例如 {"llmToken":"…","token":"…"}'></textarea></label>
+          <p class="hint">导入只新增本机记录并自动去重，不会访问上游平台。</p>
+          <div class="actions">
+            <button type="button" class="btn primary" id="btn-import-run" data-act="importRun">开始导入</button>
+            <button type="button" class="btn" data-act="toggleImport">收起</button>
+          </div>
+        </div>
+        <p id="acct-summary" class="caption" aria-live="polite"></p>
+        <div class="split">
+          <div class="table-wrap" role="region" aria-label="账号列表" tabindex="0">
+            <table class="grid">
+              <thead><tr><th class="col-check" scope="col"><label class="hit"><input type="checkbox" id="pick-all" aria-label="全选当前筛选结果"></label></th><th scope="col">账号</th><th scope="col">平台令牌</th><th scope="col">余额</th><th scope="col">状态</th><th scope="col">缓存时间</th><th scope="col">到期时间</th><th scope="col">操作</th></tr></thead>
+              <tbody id="acct-body"></tbody>
+            </table>
+          </div>
+          <aside id="detail" class="detail" aria-labelledby="detail-title" hidden>
+            <div class="detail-head"><h2 id="detail-title">账号详情</h2><button type="button" class="btn ghost" data-act="closeDetail">关闭</button></div>
+            <dl id="detail-kv" class="kv"></dl>
+            <fieldset class="wx">
+              <legend>微信绑定</legend>
+              <p class="hint">先获取官方二维码链接并扫码，再把浏览器地址栏的完整回调地址粘贴到下方。</p>
+              <button type="button" class="btn" id="btn-wechat-start" data-act="wechatStart">获取绑定二维码链接</button>
+              <p id="wx-link-wrap" hidden><a id="wx-link" class="link" target="_blank" rel="noopener noreferrer">在新窗口打开二维码页面</a></p>
+              <label class="field"><span>回调地址</span><textarea id="wx-callback" rows="2" spellcheck="false" placeholder="https://llm.rrzu.com/oauth/wechat?code=…&state=…"></textarea></label>
+              <button type="button" class="btn primary" id="btn-wechat-finish" data-act="wechatFinish">完成绑定</button>
+            </fieldset>
+          </aside>
+        </div>
+      </section>
+
+      <section class="page" id="page-invite" aria-labelledby="page-title" hidden>
+        <div class="two">
+          <div class="panel">
+            <h2>邀请码</h2>
+            <div class="bar">
+              <label class="field"><span>手动绑定使用的邀请码</span><input id="bind-code" type="text" inputmode="numeric" autocomplete="off" value="440597"></label>
+              <button type="button" class="btn" id="btn-copy-code" data-act="copyCode">复制邀请码</button>
+            </div>
+            <p class="hint">默认 440597 只是可编辑的界面默认值，不会自动绑定；点击按钮才会提交。</p>
+            <div class="actions">
+              <button type="button" class="btn primary" id="btn-invite-bind" data-act="inviteBind">绑定到所选账号</button>
+              <button type="button" class="btn" id="btn-invite-refresh" data-act="inviteRefresh">刷新邀请摘要</button>
+            </div>
+            <p id="copy-status" class="hint" role="status"></p>
+          </div>
+          <div class="panel">
+            <h2>操作目标</h2>
+            <details class="picker"><summary id="invite-pick-summary">选择账号</summary><div id="invite-pick" class="picks"></div></details>
+            <p class="hint">刷新摘要、手动绑定与拉取记录只作用于所选账号；未选择时按钮不可用。</p>
+          </div>
+        </div>
+        <h2>邀请摘要</h2>
+        <div class="table-wrap" role="region" aria-label="邀请摘要" tabindex="0">
+          <table class="grid"><thead><tr><th scope="col">账号</th><th scope="col">邀请码</th><th scope="col">邀请人数</th><th scope="col">已获积分</th><th scope="col">缓存时间</th></tr></thead><tbody id="invite-body"></tbody></table>
+        </div>
+        <h2>邀请记录</h2>
+        <div class="actions">
+          <button type="button" class="btn primary" id="btn-invite-history" data-act="historyStart">拉取邀请记录</button>
+          <button type="button" class="btn" id="btn-history-abort" data-act="historyAbort">中止轮询</button>
+          <span id="history-status" class="hint" role="status"></span>
+        </div>
+        <div class="table-wrap" role="region" aria-label="邀请记录" tabindex="0">
+          <table class="grid"><thead><tr><th scope="col">账号</th><th scope="col">时间</th><th scope="col">被邀请人</th><th scope="col">状态</th><th scope="col">积分</th><th scope="col">其他字段</th></tr></thead><tbody id="history-body"></tbody></table>
+        </div>
+        <div class="actions">
+          <button type="button" class="btn" id="history-prev" data-act="historyPage" data-step="-1">上一页</button>
+          <span id="history-page" class="hint"></span>
+          <button type="button" class="btn" id="history-next" data-act="historyPage" data-step="1">下一页</button>
+        </div>
+      </section>
+
+      <section class="page" id="page-benefit" aria-labelledby="page-title" hidden>
+        <div class="panel">
+          <h2>操作目标</h2>
+          <details class="picker"><summary id="benefit-pick-summary">选择账号</summary><div id="benefit-pick" class="picks"></div></details>
+          <p class="hint">签到、月月送与兑换只作用于所选账号。</p>
+        </div>
+        <h2>每日签到</h2>
+        <div class="actions">
+          <button type="button" class="btn" id="btn-reward" data-act="rewardRefresh">刷新签到状态</button>
+          <button type="button" class="btn primary" id="btn-claim" data-act="claim">立即签到</button>
+        </div>
+        <div class="table-wrap" role="region" aria-label="签到状态" tabindex="0">
+          <table class="grid"><thead><tr><th scope="col">账号</th><th scope="col">今日状态</th><th scope="col">连续天数</th><th scope="col">当前积分</th><th scope="col">缓存时间</th></tr></thead><tbody id="reward-body"></tbody></table>
+        </div>
+        <h2>月月送</h2>
+        <div class="actions"><button type="button" class="btn" id="btn-gifts" data-act="gifts">刷新月月送</button></div>
+        <div class="table-wrap" role="region" aria-label="月月送" tabindex="0">
+          <table class="grid"><thead><tr><th scope="col">账号</th><th scope="col">权益内容</th><th scope="col">缓存时间</th></tr></thead><tbody id="gifts-body"></tbody></table>
+        </div>
+        <h2>数字订单兑换</h2>
+        <div class="bar">
+          <label class="field"><span>订单号（纯数字）</span><input id="order-id" type="text" inputmode="numeric" autocomplete="off" aria-describedby="order-hint" placeholder="例如 1234567890123456789"></label>
+          <button type="button" class="btn primary" id="btn-redeem" data-act="redeem">兑换到所选账号</button>
+        </div>
+        <p id="order-hint" class="hint">订单号按正整数 int64 原样提交，不经浮点转换；不接受兑换码字符串。</p>
+      </section>
+
+      <section class="page" id="page-settings" aria-labelledby="page-title" hidden>
+        <form id="settings-form" novalidate>
+          <fieldset class="panel">
+            <legend>运行设置</legend>
+            <div class="two">
+              <label class="field"><span>端口（1–65535）</span><input id="set-port" name="port" type="number" inputmode="numeric" min="1" max="65535" step="1" required aria-describedby="port-hint"></label>
+              <label class="field"><span>并发数</span><input id="set-concurrency" name="concurrency" type="number" inputmode="numeric" min="1" step="1" required></label>
+              <label class="field"><span>历史每账号页数</span><input id="set-historyPages" name="historyPages" type="number" inputmode="numeric" min="1" step="1" required></label>
+              <label class="check field"><span><input id="set-autoRefresh" name="autoRefresh" type="checkbox"> 打开面板时自动刷新一次全部账号额度</span></label>
+            </div>
+            <p id="port-hint" class="hint">只监听 127.0.0.1；端口被占用时依次尝试后续两个端口。</p>
+            <p class="hint">自动刷新默认关闭，仅在打开面板后执行一次额度查询，不做定时刷新。并发数限制批量请求的并行数量。</p>
+            <div class="actions">
+              <button type="submit" class="btn primary" id="btn-settings-save">保存设置</button>
+              <span id="settings-status" class="hint" role="status"></span>
+            </div>
+          </fieldset>
+        </form>
+        <h2>只读信息</h2>
+        <dl id="meta-kv" class="kv"></dl>
+      </section>
+    </main>
+  </div>
+  <script type="module" src="./workspace.js"></script>
+</body>
+</html>

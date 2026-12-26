@@ -1,0 +1,15 @@
+magpie-quwork-plus
+
+Independent implementation of a QuWork provider and account workspace for Magpie.
+Protocol and compatibility behavior were studied using:
+https://github.com/Practice019/magpie-quwork
+Reference commit: 9eb81b7d38438fc71e53270c9be17880265042ba
+Reference package version: 0.5.4
+
+The reference package declares the MIT license. Its original authors retain
+rights to their work. This independent implementation does not reuse the
+reference UI, logo or visual assets. Protocol endpoints, model identifiers and
+host API names are retained where required for interoperability.
+
+This notice records provenance and does not claim affiliation with or
+endorsement by Magpie, QuWork or the reference project's authors.

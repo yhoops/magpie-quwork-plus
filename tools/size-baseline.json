@@ -1,0 +1,12 @@
+{
+  "baselineCommit": "9eb81b7d38438fc71e53270c9be17880265042ba",
+  "recordedAt": "2026-12-26",
+  "method": "Recorded production JS/MJS/HTML/CSS measurements before reference source cleanup. Tests, docs, tooling and binaries excluded. Bytes include comments; codeLines exclude whitespace and comments without reformatting.",
+  "before": {
+    "fileCount": 27,
+    "bytes": 302473,
+    "physicalLines": 7015,
+    "nonblankLines": 6403,
+    "codeLines": 4224
+  }
+}

@@ -1,0 +1,7 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64" width="64" height="64" role="img" aria-labelledby="title desc">
+  <title id="title">QuWork Plus</title>
+  <desc id="desc">钴蓝圆角方形中的白色加号，右上角为切角圆点。</desc>
+  <rect x="2" y="2" width="60" height="60" rx="16" fill="#2956d7"/>
+  <path d="M26 15h12v11h11v12H38v11H26V38H15V26h11z" fill="#ffffff"/>
+  <circle cx="52" cy="12" r="5" fill="#f5f7fc"/>
+</svg>

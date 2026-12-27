@@ -14,6 +14,7 @@ test("workspace 引用的 DOM id 与 data-act 全部存在", () => {
   const ids = new Set([...js.matchAll(/\$\("([a-z0-9-]+)"\)/gi)].map((m) => m[1]));
   for (const id of ["invite-pick", "benefit-pick", ...ids]) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
   for (const body of ["acct-body", "invite-body", "reward-body", "gifts-body"]) assert.ok(html.includes(`id="${body}"`), `missing #${body}`);
+  assert.match(html, /id="btn-history-export"[^>]*data-act="historyExport"/);
   const acts = new Set([...html.matchAll(/data-act="([a-zA-Z]+)"/g)].map((m) => m[1]));
   for (const act of acts) assert.match(js, new RegExp(`\\b${act}:`), `missing action ${act}`);
 });

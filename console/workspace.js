@@ -1,4 +1,7 @@
 // QuWork Plus 控制台：外部数据只经 DOM API / textContent 写入页面。
+import { encodeCsv } from "./csv.mjs";
+import { platformTokenState } from "./account-status.mjs";
+
 const BASE = new URL("./", import.meta.url);
 const DEFAULT_INVITE = "440597";
 const ORDER_HINT = "订单号按正整数 int64 原样提交，不经浮点转换；不接受兑换码字符串。";
@@ -13,7 +16,7 @@ const REC_KNOWN = ["created_at", "createdAt", "phone", "invitee_phone", "status"
 const $ = (id) => document.getElementById(id);
 const S = {
   accounts: [], cache: {}, settings: null, portManaged: false, meta: {}, selected: new Set(), query: "", sort: "default", detailKey: "",
-  wx: { key: "", url: "" }, busy: false, records: { taskId: "", running: false, done: 0, total: 0, result: [], page: 1, ctrl: null },
+  wx: { key: "", url: "" }, busy: false, records: { taskId: "", running: false, done: 0, total: 0, slots: [], page: 1, ctrl: null },
 };
 
 function el(tag, attrs = {}, ...kids) {
@@ -111,12 +114,13 @@ function accountCells(a) {
   const c = S.cache[a.key] || {}, total = creditTotal(c);
   const sub = [c.credits?.permanent_points != null && `永久 ${c.credits.permanent_points}`, c.credits?.limited_points != null && `受限 ${c.credits.limited_points}`].filter(Boolean).join(" · ");
   const kinds = [["credits", "额度"], ["invite", "邀请"], ["reward", "签到"], ["gifts", "月月送"]].filter(([k]) => c[k] != null).map(([, label]) => span("chip", label));
+  const tokenState = platformTokenState(a);
   const cb = el("input", { type: "checkbox", "data-pick": a.key, "aria-label": `选择账号 ${acctTitle(a)}` }), on = S.detailKey === a.key;
   cb.checked = S.selected.has(a.key);
   return [
     el("td", { class: "col-check" }, el("label", { class: "hit" }, cb)),
     el("td", { class: "acct" }, span("strong", acctTitle(a)), el("span", { class: "sub", title: a.key }, acctSub(a))),
-    td(a.hasPlatformToken ? span("badge ok", "已接入") : span("badge off", "未接入")),
+    td(span(`badge ${tokenState.tone}`, tokenState.label)),
     td([total != null ? span("strong", String(c.credits.total_points ?? total)) : span("muted", "未知"), sub && el("span", { class: "sub" }, sub)], "num"),
     td(kinds.length ? el("span", { class: "chips" }, kinds) : span("muted", "未缓存")),
     td(c.at ? fmtTime(c.at) : "—", "num"),
@@ -207,7 +211,7 @@ function renderDetail() {
   const c = S.cache[a.key] || {};
   const rows = [
     ["账号", acctTitle(a)], ["Key", a.key], ["账号 ID", a.accountId || "—"], ["手机号", a.phone || "—"],
-    ["平台令牌", a.hasPlatformToken ? "已接入" : "未接入"], ["到期时间", fmtTime(a.expire)],
+    ["平台令牌状态", platformTokenState(a).label], ["到期时间", fmtTime(a.expire)],
     ["额度缓存", c.credits != null ? `${orDash(c.credits.total_points)} 积分` : "未获取"], ["缓存时间", c.at ? fmtTime(c.at) : "—"],
   ];
   $("detail-kv").replaceChildren(...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, String(v))]));
@@ -217,7 +221,7 @@ function renderDetail() {
 }
 
 const resultLabel = (key) => (!key ? "服务" : S.accounts.find((x) => x.key === key)?.accountId || shortKey(key));
-const expandHistory = () => S.records.result.flatMap((r) => {
+const expandHistory = () => S.records.slots.flatMap((r) => {
   const who = resultLabel(r.key);
   if (!r.ok) return [{ who, error: r.message || "读取失败" }];
   const list = Array.isArray(r.data) ? r.data : r.data == null ? [] : [r.data];
@@ -241,20 +245,49 @@ function renderHistory() {
   $("history-prev").disabled = R.page <= 1;
   $("history-next").disabled = R.page >= pages;
 }
-async function pollHistory(ctrl, taskId) {
-  const alive = () => S.records.ctrl === ctrl && !ctrl.signal.aborted;
+function historyCsv() {
+  const rows = [["账号", "时间", "被邀请人", "状态", "积分"]];
+  for (const result of S.records.slots) {
+    if (!result) continue;
+    const who = resultLabel(result.key);
+    if (!result.ok) { rows.push([who, "", "", `读取失败：${result.message || "读取失败"}`, ""]); continue; }
+    const records = Array.isArray(result.data) ? result.data : result.data == null ? [] : [result.data];
+    if (!records.length) { rows.push([who, "", "", "无记录", ""]); continue; }
+    for (const item of records) {
+      const record = item && typeof item === "object" && !Array.isArray(item) ? item : { value: item };
+      const status = pick(record, "status") ?? (pick(record, "activated") === true ? "已激活" : "—");
+      rows.push([who, fmtTime(pick(record, "created_at", "createdAt")), pick(record, "phone", "invitee_phone") ?? "—", status,
+        pick(record, "points", "reward_points") ?? "—"]);
+    }
+  }
+  return encodeCsv(rows);
+}
+function downloadHistoryCsv() {
+  const blob = new Blob([historyCsv()], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob), link = el("a", { href: url, download: `quwork-plus-invites-${new Date().toISOString().slice(0, 10)}.csv` });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  notify("邀请记录已导出", [{ text: "CSV 包含当前任务已加载的记录和逐账号错误，没有额外请求平台。" }]);
+}
+async function pollHistory(task) {
+  const { taskId, ctrl } = task, path = `api/tasks/${encodeURIComponent(taskId)}`;
+  const alive = () => S.records === task && !ctrl.signal.aborted;
   try {
-    while (alive() && S.records.running) {
+    while (alive() && task.running) {
       await pause(700);
-      if (!alive() || !S.records.running) return;
-      const t = await api(`api/tasks/${encodeURIComponent(taskId)}`, { signal: ctrl.signal });
+      if (!alive() || !task.running) return;
+      const { running, done, total, updates } = await api(`${path}?since=${task.done}`, { signal: ctrl.signal });
       if (!alive()) return;
-      Object.assign(S.records, { running: t.running === true, done: t.done ?? 0, total: t.total ?? 0, result: Array.isArray(t.result) ? t.result : [] });
+      if (running === task.running && done === task.done && total === task.total) continue;
+      for (const { index, result } of updates) task.slots[index] = result;
+      Object.assign(task, { running, done, total });
       renderHistory(); updateControls();
     }
   } catch (e) {
     if (e?.name === "AbortError" || !alive()) return;
-    S.records.running = false; renderHistory(); updateControls();
+    task.running = false; renderHistory(); updateControls();
     notify("邀请记录轮询中断", [{ bad: true, text: e?.message || String(e) }], "err");
   }
 }
@@ -290,7 +323,7 @@ function updateControls() {
     "btn-refresh-selected": !sel, "btn-refresh-all": false, "btn-models": false, "btn-settings-save": false,
     "btn-import-run": !$("import-text").value.trim(), "btn-delete": !sel, "btn-delete-confirm": !sel,
     "btn-copy-code": !code, "btn-invite-bind": !sel || !code, "btn-invite-refresh": !sel, "btn-invite-history": !sel || S.records.running,
-    "btn-history-abort": !S.records.running, "btn-reward": !sel, "btn-claim": !sel, "btn-gifts": !sel, "btn-redeem": !sel || !isOrderId(order),
+    "btn-history-export": !S.records.taskId || S.records.running, "btn-history-abort": !S.records.running, "btn-reward": !sel, "btn-claim": !sel, "btn-gifts": !sel, "btn-redeem": !sel || !isOrderId(order),
     "btn-wechat-start": !S.detailKey, "btn-wechat-finish": !S.detailKey || !$("wx-callback").value.trim(),
   };
   for (const [id, v] of Object.entries(off)) { const b = $(id); if (b) b.disabled = v || S.busy; }
@@ -460,15 +493,16 @@ const ACTIONS = {
     if (!keys.length) throw new Error("请先选择至少一个账号。");
     S.records.ctrl?.abort();
     const d = await api("api/history", { method: "POST", body: { keys, pages: S.settings?.historyPages ?? 3 } });
-    S.records = { taskId: d.taskId, running: true, done: 0, total: 0, result: [], page: 1, ctrl: new AbortController() };
+    S.records = { taskId: d.taskId, running: true, done: 0, total: 0, slots: [], page: 1, ctrl: new AbortController() };
     renderHistory(); updateControls();
-    pollHistory(S.records.ctrl, d.taskId);
+    pollHistory(S.records);
   }),
   historyAbort: () => {
     if (!S.records.running) return;
     S.records.ctrl?.abort(); S.records.running = false; renderHistory(); updateControls();
     notify("已中止邀请记录轮询", [{ text: "已停止轮询；服务端任务可能仍在后台运行，稍后可重新拉取。" }], "warn");
   },
+  historyExport: () => downloadHistoryCsv(),
   historyPage: (b) => { S.records.page += Number(b.dataset.step); renderHistory(); },
   redeem: () => {
     const orderId = $("order-id").value.trim();

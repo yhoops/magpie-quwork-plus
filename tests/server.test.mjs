@@ -20,6 +20,8 @@ function staticFixture(t) {
   const dir = tempDir(t, "quwork-plus-static-")
   writeFileSync(join(dir, "workspace.html"), "<!doctype html><title>Plus Workspace</title><script type=\"module\" src=\"workspace.js\"></script>")
   writeFileSync(join(dir, "workspace.js"), "export const marker = \"workspace-js\"\n")
+  writeFileSync(join(dir, "account-status.mjs"), "export const marker = \"account-status\"\n")
+  writeFileSync(join(dir, "csv.mjs"), "export const marker = \"csv\"\n")
   writeFileSync(join(dir, "workspace.css"), "body { color: #123456 }\n")
   return dir
 }
@@ -708,6 +710,58 @@ test("POST /api/history counts failures as done, stops early and respects pages 
   assert.equal(defaultPages.body.ok, true)
 })
 
+test("history cursor skips unchanged payloads and reconstructs results in selection order", async (t) => {
+  const fx = setup(t)
+  let release
+  const firstAccount = new Promise((resolve) => { release = resolve })
+  t.after(() => release())
+  fx.platformHandler = async (path, call) => {
+    if (call.token === "token-a") {
+      await firstAccount
+      return { ok: false, message: "读取失败" }
+    }
+    const page = pageOf(path)
+    return { ok: true, data: { total: 200, list: Array.from({ length: 10 }, (_, index) => ({
+      id: `${page}-${index}`, created_at: "2026-12-26T00:00:00Z", status: "activated", points: 20,
+    })) } }
+  }
+  const { base } = await launch(t, { fx })
+  const started = await postJson(base, "/api/history", { keys: ["quwork-plus", "quwork-plus#1"], pages: 20 })
+  const path = `/api/tasks/${started.body.taskId}`
+  const first = await getJson(base, `${path}?since=0`)
+  assert.equal(first.status, 200)
+  assert.equal(first.body.running, true)
+  assert.equal(first.body.done, 1)
+  assert.equal(first.body.updates.length, 1)
+  assert.equal(first.body.updates[0].index, 1)
+  assert.equal(first.body.updates[0].result.data.length, 200)
+
+  const calls = fx.platformCalls.length
+  const snapshot = await getJson(base, path)
+  const noChange = await getJson(base, `${path}?since=${first.body.done}`)
+  assert.deepEqual(noChange.body, { ok: true, running: true, done: 1, total: 2, updates: [] })
+  assert.equal(fx.platformCalls.length, calls)
+  const originalBytes = Number(snapshot.headers.get("content-length"))
+  const deltaBytes = Number(noChange.headers.get("content-length"))
+  assert.ok(originalBytes >= 100 * deltaBytes, `${originalBytes} vs ${deltaBytes} response bytes`)
+  t.diagnostic(`unchanged poll with 200 buffered records: ${originalBytes} vs ${deltaBytes} response bytes`)
+  for (const invalid of ["", "-1", "0.5", "1e0", "2", "999999999999999999999999"]) {
+    assert.equal((await getJson(base, `${path}?since=${invalid}`)).status, 400)
+  }
+
+  release()
+  const finalSnapshot = await waitTask(base, started.body.taskId)
+  const final = await getJson(base, `${path}?since=${first.body.done}`)
+  assert.equal(final.body.running, false)
+  assert.equal(final.body.done, 2)
+  assert.deepEqual(final.body.updates, [{ index: 0, result: finalSnapshot.result[0] }])
+  assert.equal(finalSnapshot.result[0].ok, false)
+  const slots = []
+  for (const { index, result } of [...first.body.updates, ...final.body.updates]) slots[index] = result
+  assert.deepEqual(slots, finalSnapshot.result)
+  assert.deepEqual((await getJson(base, `${path}?since=0`)).body.updates, [...first.body.updates, ...final.body.updates])
+})
+
 test("POST /api/history selection, defaults, validation and task retention", async (t) => {
   const fx = setup(t)
   fx.runtime.store.write("settings", { port: 4492, autoRefresh: false, concurrency: 2, historyPages: 1 })
@@ -922,6 +976,12 @@ test("static routes serve only workspace assets, SPA fallback, and HEAD has no b
   assert.equal(js.status, 200)
   assert.match(String(js.headers.get("content-type")), /javascript/)
   assert.match(await js.text(), /workspace-js/)
+  for (const [name, marker] of [["account-status.mjs", "account-status"], ["csv.mjs", "csv"]]) {
+    const module = await fetch(`${fx.base}/${name}`)
+    assert.equal(module.status, 200)
+    assert.match(String(module.headers.get("content-type")), /javascript/)
+    assert.match(await module.text(), new RegExp(marker))
+  }
 
   const css = await fetch(`${fx.base}/workspace.css`)
   assert.equal(css.status, 200)
@@ -958,6 +1018,7 @@ test("missing static files return 404 and unknown APIs return 404 with strict me
   const html = await fetch(`${fx.base}/`)
   assert.equal(html.status, 404)
   assert.equal((await fetch(`${fx.base}/workspace.js`)).status, 404)
+  assert.equal((await fetch(`${fx.base}/account-status.mjs`)).status, 404)
 
   assert.equal((await getJson(fx.base, "/api/nope")).status, 404)
   assert.equal((await postJson(fx.base, "/api/nope", {})).status, 404)

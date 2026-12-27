@@ -22,6 +22,8 @@ const CACHE_FIELDS = Object.freeze(["credits", "invite", "reward", "gifts"])
 const STATIC_TYPES = Object.freeze({
   "workspace.html": "text/html; charset=utf-8",
   "workspace.js": "text/javascript; charset=utf-8",
+  "account-status.mjs": "text/javascript; charset=utf-8",
+  "csv.mjs": "text/javascript; charset=utf-8",
   "workspace.css": "text/css; charset=utf-8",
 })
 const WECHAT_TTL_MS = 10 * 60 * 1000
@@ -398,29 +400,38 @@ export function createWorkspace(options = {}) {
       if (!Number.isInteger(input.pages) || input.pages < 1 || input.pages > 20) throw httpError(400, "pages 必须是 1-20 的整数")
       pages = input.pages
     }
-    const task = { id: randomBytes(8).toString("hex"), running: selected.length > 0, done: 0, total: selected.length, slots: new Array(selected.length) }
+    const task = { id: randomBytes(8).toString("hex"), running: selected.length > 0, slots: new Array(selected.length), completed: [] }
     tasks.set(task.id, task)
     trimTasks()
     if (selected.length > 0) {
       const signal = lifecycle.signal
+      const complete = (index, result) => {
+        if (task.slots[index]) return
+        task.slots[index] = result
+        task.completed.push(index)
+      }
       void runPool(selected, settings.concurrency, async (account, index) => {
-        task.slots[index] = await fetchHistory(rt, account, pages, signal)
-        task.done += 1
+        complete(index, await fetchHistory(rt, account, pages, signal))
       }, signal).catch(() => {}).finally(() => {
         for (let index = 0; index < task.slots.length; index += 1) {
-          if (!task.slots[index]) task.slots[index] = { key: selected[index].key, ok: false, data: [], message: "任务已中止" }
+          if (!task.slots[index]) complete(index, { key: selected[index].key, ok: false, data: [], message: "任务已中止" })
         }
-        task.done = task.total
         task.running = false
       })
     }
     return { ok: true, taskId: task.id }
   }
 
-  const taskState = (id) => {
-    const task = tasks.get(String(id ?? ""))
+  const taskState = (id, since) => {
+    const task = tasks.get(id)
     if (!task) return null
-    return { ok: true, running: task.running, done: task.done, total: task.total, result: task.slots.filter(Boolean) }
+    const state = { ok: true, running: task.running, done: task.completed.length, total: task.slots.length }
+    if (since === null) return { ...state, result: task.slots.filter(Boolean) }
+    const cursor = Number(since)
+    if (!/^(?:0|[1-9][0-9]*)$/.test(since) || !Number.isSafeInteger(cursor) || cursor > state.done) {
+      throw httpError(400, "邀请记录游标无效")
+    }
+    return { ...state, updates: task.completed.slice(cursor).map((index) => ({ index, result: task.slots[index] })) }
   }
 
   const wechatStart = async (input) => {
@@ -478,7 +489,7 @@ export function createWorkspace(options = {}) {
   const handle = async (req, res) => {
     const method = req.method ?? "GET"
     const head = method === "HEAD"
-    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname
+    const { pathname: path, searchParams } = new URL(req.url ?? "/", "http://127.0.0.1")
     const pna = req.headers["access-control-request-private-network"] === "true"
     const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : ""
     const originAllowed = isAllowedOrigin(origin, extraOrigins)
@@ -503,8 +514,9 @@ export function createWorkspace(options = {}) {
       if (path === "/api/settings") return json(200, await settingsGet())
       const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(path)
       if (taskMatch) {
-        let state = null
-        try { state = taskState(decodeURIComponent(taskMatch[1])) } catch { /* malformed id */ }
+        let id
+        try { id = decodeURIComponent(taskMatch[1]) } catch { return json(404, fail("未知任务")) }
+        const state = taskState(id, searchParams.get("since"))
         return state ? json(200, state) : json(404, fail("未知任务"))
       }
       if (path.startsWith("/api/")) return json(404, fail("未知接口"))

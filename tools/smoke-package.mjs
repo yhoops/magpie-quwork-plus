@@ -1,9 +1,19 @@
 import assert from "node:assert/strict"
 import { execFileSync } from "node:child_process"
 import { mkdtempSync, mkdirSync, readFileSync, rmSync } from "node:fs"
+import net from "node:net"
 import { tmpdir } from "node:os"
 import { join, resolve } from "node:path"
 import { pathToFileURL } from "node:url"
+
+const highPort = () => new Promise((resolve, reject) => {
+  const probe = net.createServer()
+  probe.once("error", reject)
+  probe.listen(0, "127.0.0.1", () => {
+    const port = probe.address().port
+    probe.close(() => (port > 4492 ? resolve(port) : highPort().then(resolve, reject)))
+  })
+})
 
 const sourceManifest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"))
 const archive = resolve(process.argv[2] ?? `artifacts/${sourceManifest.name}-${sourceManifest.version}.tgz`)
@@ -32,8 +42,10 @@ try {
   const config = {}
   hooks.config(config)
   assert.ok(config.provider["quwork-plus"])
-  workspace = await entry.QuWorkPlusWorkspace({ directory }, { port: 0, fetchImpl })
+  const port = await highPort()
+  workspace = await entry.QuWorkPlusWorkspace({ directory }, { port, fetchImpl })
   assert.equal(workspace.ok, true)
+  assert.equal(workspace.port, port)
   const base = `http://127.0.0.1:${workspace.port}`
   const get = async (path) => (await fetch(base + path)).json()
   const post = async (path, body) => (await fetch(base + path, {

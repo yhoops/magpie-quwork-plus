@@ -1,4 +1,7 @@
 // QuWork Plus 控制台：外部数据只经 DOM API / textContent 写入页面。
+import { encodeCsv } from "./csv.mjs";
+import { platformTokenState } from "./account-status.mjs";
+
 const BASE = new URL("./", import.meta.url);
 const DEFAULT_INVITE = "440597";
 const ORDER_HINT = "订单号按正整数 int64 原样提交，不经浮点转换；不接受兑换码字符串。";
@@ -6,14 +9,14 @@ const PAGE_COPY = {
   accounts: ["账号", "管理本机保存的 QuWork Plus 账号：搜索、选择后刷新额度、绑定微信或导入账号。"],
   invite: ["邀请", "查看邀请摘要、手动绑定邀请码，并按所选账号拉取邀请记录。"],
   benefit: ["权益", "查询签到状态、签到、月月送与数字订单兑换，只作用于所选账号。"],
-  settings: ["设置", "调整本机面板端口与批量刷新参数；上游地址与配置文件路径仅供查看。"],
+  settings: ["设置", "查看工作台端口，调整批量刷新参数。"],
 };
 const OUTCOME = { claimed: "签到成功", done: "今日已签到", ineligible: "不满足签到条件", inactive: "账号未激活或未绑定", captcha: "触发验证码校验", failed: "签到失败" };
 const REC_KNOWN = ["created_at", "createdAt", "phone", "invitee_phone", "status", "activated", "points", "reward_points"];
 const $ = (id) => document.getElementById(id);
 const S = {
-  accounts: [], cache: {}, settings: null, meta: {}, selected: new Set(), query: "", sort: "default", detailKey: "",
-  wx: { key: "", url: "" }, busy: false, records: { taskId: "", running: false, done: 0, total: 0, result: [], page: 1, ctrl: null },
+  accounts: [], cache: {}, settings: null, portManaged: false, meta: {}, selected: new Set(), query: "", sort: "default", detailKey: "",
+  wx: { key: "", url: "" }, busy: false, records: { taskId: "", running: false, done: 0, total: 0, slots: [], page: 1, ctrl: null },
 };
 
 function el(tag, attrs = {}, ...kids) {
@@ -111,12 +114,13 @@ function accountCells(a) {
   const c = S.cache[a.key] || {}, total = creditTotal(c);
   const sub = [c.credits?.permanent_points != null && `永久 ${c.credits.permanent_points}`, c.credits?.limited_points != null && `受限 ${c.credits.limited_points}`].filter(Boolean).join(" · ");
   const kinds = [["credits", "额度"], ["invite", "邀请"], ["reward", "签到"], ["gifts", "月月送"]].filter(([k]) => c[k] != null).map(([, label]) => span("chip", label));
+  const tokenState = platformTokenState(a);
   const cb = el("input", { type: "checkbox", "data-pick": a.key, "aria-label": `选择账号 ${acctTitle(a)}` }), on = S.detailKey === a.key;
   cb.checked = S.selected.has(a.key);
   return [
     el("td", { class: "col-check" }, el("label", { class: "hit" }, cb)),
     el("td", { class: "acct" }, span("strong", acctTitle(a)), el("span", { class: "sub", title: a.key }, acctSub(a))),
-    td(a.hasPlatformToken ? span("badge ok", "已接入") : span("badge off", "未接入")),
+    td(span(`badge ${tokenState.tone}`, tokenState.label)),
     td([total != null ? span("strong", String(c.credits.total_points ?? total)) : span("muted", "未知"), sub && el("span", { class: "sub" }, sub)], "num"),
     td(kinds.length ? el("span", { class: "chips" }, kinds) : span("muted", "未缓存")),
     td(c.at ? fmtTime(c.at) : "—", "num"),
@@ -207,7 +211,7 @@ function renderDetail() {
   const c = S.cache[a.key] || {};
   const rows = [
     ["账号", acctTitle(a)], ["Key", a.key], ["账号 ID", a.accountId || "—"], ["手机号", a.phone || "—"],
-    ["平台令牌", a.hasPlatformToken ? "已接入" : "未接入"], ["到期时间", fmtTime(a.expire)],
+    ["平台令牌状态", platformTokenState(a).label], ["到期时间", fmtTime(a.expire)],
     ["额度缓存", c.credits != null ? `${orDash(c.credits.total_points)} 积分` : "未获取"], ["缓存时间", c.at ? fmtTime(c.at) : "—"],
   ];
   $("detail-kv").replaceChildren(...rows.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, String(v))]));
@@ -217,7 +221,7 @@ function renderDetail() {
 }
 
 const resultLabel = (key) => (!key ? "服务" : S.accounts.find((x) => x.key === key)?.accountId || shortKey(key));
-const expandHistory = () => S.records.result.flatMap((r) => {
+const expandHistory = () => S.records.slots.flatMap((r) => {
   const who = resultLabel(r.key);
   if (!r.ok) return [{ who, error: r.message || "读取失败" }];
   const list = Array.isArray(r.data) ? r.data : r.data == null ? [] : [r.data];
@@ -241,27 +245,61 @@ function renderHistory() {
   $("history-prev").disabled = R.page <= 1;
   $("history-next").disabled = R.page >= pages;
 }
-async function pollHistory(ctrl, taskId) {
-  const alive = () => S.records.ctrl === ctrl && !ctrl.signal.aborted;
+function historyCsv() {
+  const rows = [["账号", "时间", "被邀请人", "状态", "积分"]];
+  for (const result of S.records.slots) {
+    if (!result) continue;
+    const who = resultLabel(result.key);
+    if (!result.ok) { rows.push([who, "", "", `读取失败：${result.message || "读取失败"}`, ""]); continue; }
+    const records = Array.isArray(result.data) ? result.data : result.data == null ? [] : [result.data];
+    if (!records.length) { rows.push([who, "", "", "无记录", ""]); continue; }
+    for (const item of records) {
+      const record = item && typeof item === "object" && !Array.isArray(item) ? item : { value: item };
+      const status = pick(record, "status") ?? (pick(record, "activated") === true ? "已激活" : "—");
+      rows.push([who, fmtTime(pick(record, "created_at", "createdAt")), pick(record, "phone", "invitee_phone") ?? "—", status,
+        pick(record, "points", "reward_points") ?? "—"]);
+    }
+  }
+  return encodeCsv(rows);
+}
+function downloadHistoryCsv() {
+  const blob = new Blob([historyCsv()], { type: "text/csv;charset=utf-8" });
+  const url = URL.createObjectURL(blob), link = el("a", { href: url, download: `quwork-plus-invites-${new Date().toISOString().slice(0, 10)}.csv` });
+  document.body.append(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 0);
+  notify("邀请记录已导出", [{ text: "CSV 包含当前任务已加载的记录和逐账号错误，没有额外请求平台。" }]);
+}
+async function pollHistory(task) {
+  const { taskId, ctrl } = task, path = `api/tasks/${encodeURIComponent(taskId)}`;
+  const alive = () => S.records === task && !ctrl.signal.aborted;
   try {
-    while (alive() && S.records.running) {
+    while (alive() && task.running) {
       await pause(700);
-      if (!alive() || !S.records.running) return;
-      const t = await api(`api/tasks/${encodeURIComponent(taskId)}`, { signal: ctrl.signal });
+      if (!alive() || !task.running) return;
+      const { running, done, total, updates } = await api(`${path}?since=${task.done}`, { signal: ctrl.signal });
       if (!alive()) return;
-      Object.assign(S.records, { running: t.running === true, done: t.done ?? 0, total: t.total ?? 0, result: Array.isArray(t.result) ? t.result : [] });
+      if (running === task.running && done === task.done && total === task.total) continue;
+      for (const { index, result } of updates) task.slots[index] = result;
+      Object.assign(task, { running, done, total });
       renderHistory(); updateControls();
     }
   } catch (e) {
     if (e?.name === "AbortError" || !alive()) return;
-    S.records.running = false; renderHistory(); updateControls();
+    task.running = false; renderHistory(); updateControls();
     notify("邀请记录轮询中断", [{ bad: true, text: e?.message || String(e) }], "err");
   }
 }
 
 function fillSettingsForm() {
   const s = S.settings || {};
-  $("set-port").value = s.port ?? 4492;
+  const port = $("set-port");
+  port.value = s.port ?? 4492;
+  port.readOnly = S.portManaged;
+  $("port-hint").textContent = S.portManaged
+    ? "端口由 Magpie 管理。要更改端口，请修改 QuWork Plus 的插件选项并重新加载插件。"
+    : "仅监听 127.0.0.1。端口在重启后生效；若被占用，会依次尝试后续两个端口。";
   $("set-concurrency").value = s.concurrency ?? 2;
   $("set-historyPages").value = s.historyPages ?? 3;
   $("set-autoRefresh").checked = s.autoRefresh === true;
@@ -285,7 +323,7 @@ function updateControls() {
     "btn-refresh-selected": !sel, "btn-refresh-all": false, "btn-models": false, "btn-settings-save": false,
     "btn-import-run": !$("import-text").value.trim(), "btn-delete": !sel, "btn-delete-confirm": !sel,
     "btn-copy-code": !code, "btn-invite-bind": !sel || !code, "btn-invite-refresh": !sel, "btn-invite-history": !sel || S.records.running,
-    "btn-history-abort": !S.records.running, "btn-reward": !sel, "btn-claim": !sel, "btn-gifts": !sel, "btn-redeem": !sel || !isOrderId(order),
+    "btn-history-export": !S.records.taskId || S.records.running, "btn-history-abort": !S.records.running, "btn-reward": !sel, "btn-claim": !sel, "btn-gifts": !sel, "btn-redeem": !sel || !isOrderId(order),
     "btn-wechat-start": !S.detailKey, "btn-wechat-finish": !S.detailKey || !$("wx-callback").value.trim(),
   };
   for (const [id, v] of Object.entries(off)) { const b = $(id); if (b) b.disabled = v || S.busy; }
@@ -320,6 +358,7 @@ function applyState(st) {
 }
 function applySettings(res) {
   if (res?.settings) S.settings = { ...(S.settings || {}), ...res.settings };
+  S.portManaged = res?.portManaged === true;
   if (res?.settingsPath) S.meta.settingsPath = res.settingsPath;
   fillSettingsForm();
 }
@@ -350,17 +389,19 @@ function executeAndReport(title, action, params = {}, all = false) {
 
 function saveSettings() {
   return runAction(async () => {
-    const body = { port: Number($("set-port").value), concurrency: Number($("set-concurrency").value), historyPages: Number($("set-historyPages").value), autoRefresh: $("set-autoRefresh").checked };
+    const body = { concurrency: Number($("set-concurrency").value), historyPages: Number($("set-historyPages").value), autoRefresh: $("set-autoRefresh").checked };
     const errs = [];
-    if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) errs.push("端口必须是 1–65535 的整数。");
+    if (!S.portManaged) {
+      body.port = Number($("set-port").value);
+      if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) errs.push("端口必须是 1–65535 的整数。");
+    }
     if (!Number.isInteger(body.concurrency) || body.concurrency < 1) errs.push("并发数必须是正整数。");
     if (!Number.isInteger(body.historyPages) || body.historyPages < 1) errs.push("历史页数必须是正整数。");
     const status = $("settings-status");
     if (errs.length) { status.classList.add("bad"); status.textContent = "未保存：" + errs.join(" "); return notify("设置未保存", errs.map((text) => ({ bad: true, text })), "err"); }
     const d = await api("api/settings", { method: "POST", body });
-    S.settings = { ...S.settings, ...body, ...(d.settings || {}) };
-    if (d.settingsPath) S.meta.settingsPath = d.settingsPath;
-    fillSettingsForm(); renderMeta();
+    applySettings(d);
+    renderMeta();
     status.classList.remove("bad"); status.textContent = "已保存";
     const s = S.settings;
     notify("设置已保存", [{ text: `端口 ${s.port} · 并发 ${s.concurrency} · 历史每账号 ${s.historyPages} 页 · 自动刷新${s.autoRefresh ? "开启" : "关闭"}` }], "ok");
@@ -452,15 +493,16 @@ const ACTIONS = {
     if (!keys.length) throw new Error("请先选择至少一个账号。");
     S.records.ctrl?.abort();
     const d = await api("api/history", { method: "POST", body: { keys, pages: S.settings?.historyPages ?? 3 } });
-    S.records = { taskId: d.taskId, running: true, done: 0, total: 0, result: [], page: 1, ctrl: new AbortController() };
+    S.records = { taskId: d.taskId, running: true, done: 0, total: 0, slots: [], page: 1, ctrl: new AbortController() };
     renderHistory(); updateControls();
-    pollHistory(S.records.ctrl, d.taskId);
+    pollHistory(S.records);
   }),
   historyAbort: () => {
     if (!S.records.running) return;
     S.records.ctrl?.abort(); S.records.running = false; renderHistory(); updateControls();
     notify("已中止邀请记录轮询", [{ text: "已停止轮询；服务端任务可能仍在后台运行，稍后可重新拉取。" }], "warn");
   },
+  historyExport: () => downloadHistoryCsv(),
   historyPage: (b) => { S.records.page += Number(b.dataset.step); renderHistory(); },
   redeem: () => {
     const orderId = $("order-id").value.trim();

@@ -47,7 +47,9 @@
 
 ## 工作台服务
 
-`createWorkspace(options)` 创建 HTTP 服务但不自动监听。`startWorkspace(input, options)` 返回 `ok/port/close/reason`，仅监听 `127.0.0.1`。端口占用时依次尝试后续两个端口。
+`createWorkspace(options)` 创建 HTTP 服务但不自动监听。`startWorkspace(input, options)` 返回 `ok/port/close/reason`，仅监听 `127.0.0.1`。
+
+在 Magpie 中，`QuWorkPlusWorkspace` 使用宿主的 `port` 选项（默认 4492），不读取工作台保存的端口。占用时返回失败并记录端口号，不改用后续端口。托管模式的状态和设置响应包含 `portManaged: true`，其中 `settings.port` 是实际端口；保存其他设置不会覆盖独立模式的端口。独立启动仍可使用临时端口，或在配置端口占用时依次尝试后续两个端口。
 
 | 接口 | 用途 |
 | --- | --- |
@@ -57,13 +59,13 @@
 | `POST /api/accounts/delete` | 删除指定的本项目账号并清理相应缓存 |
 | `POST /api/execute` | 积分、模型刷新、邀请、绑定、签到、月度权益与订单兑换 |
 | `POST /api/history` | 创建邀请历史任务，按账号有界并发，账号内顺序翻页 |
-| `GET /api/tasks/:id` | 任务进度与逐账号结果，失败也计入已完成数量 |
+| `GET /api/tasks/:id` | 任务进度与累计逐账号结果；带 `?since=<已收到的完成数>` 时仅返回之后完成的结果及其原始账号位置，失败也计入完成数量 |
 | `POST /api/wechat/start` | 创建与账号关联的随机授权 state |
 | `POST /api/wechat/finish` | 校验回调来源、state、有效期和账号，再完成绑定 |
 
 `execute` 的 `keys` 省略代表全部，空数组代表无选择，未知 key 不得扩大操作范围。任务数量与授权 state 有界保留；微信 state 为一次性，十分钟有效。
 
-写请求要求 `application/json`，请求体上限 1 MiB。拒绝不可信网页来源；允许宿主空来源、本机来源和明确配置的来源。静态资源使用白名单，未知 API 返回 404，HEAD 不发送响应体。
+写请求要求 `application/json`，请求体上限 1 MiB。拒绝不可信网页来源；允许宿主空来源、本机来源和明确配置的来源。静态资源使用白名单，静态白名单包含 `workspace.html`、`workspace.js`、`workspace.css`、`account-status.mjs` 和 `csv.mjs`；未知 API 返回 404，HEAD 不发送响应体。
 
 ## 工作台界面
 

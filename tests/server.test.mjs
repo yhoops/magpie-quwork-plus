@@ -6,6 +6,7 @@ import { join } from "node:path"
 import net from "node:net"
 
 import { createWorkspace, startWorkspace } from "../console/server.mjs"
+import { QuWorkPlusWorkspace } from "../plugin.mjs"
 
 const CLOCK = 1_700_000_000_000
 
@@ -19,6 +20,8 @@ function staticFixture(t) {
   const dir = tempDir(t, "quwork-plus-static-")
   writeFileSync(join(dir, "workspace.html"), "<!doctype html><title>Plus Workspace</title><script type=\"module\" src=\"workspace.js\"></script>")
   writeFileSync(join(dir, "workspace.js"), "export const marker = \"workspace-js\"\n")
+  writeFileSync(join(dir, "account-status.mjs"), "export const marker = \"account-status\"\n")
+  writeFileSync(join(dir, "csv.mjs"), "export const marker = \"csv\"\n")
   writeFileSync(join(dir, "workspace.css"), "body { color: #123456 }\n")
   return dir
 }
@@ -240,6 +243,7 @@ test("GET /api/state returns account summaries, cache, settings and zero upstrea
   const { status, body } = await getJson(fx.base, "/api/state")
   assert.equal(status, 200)
   assert.equal(body.ok, true)
+  assert.equal("portManaged" in body, false)
   assert.equal(body.inviteCode, "440597")
   assert.equal(body.modelBaseUrl, "https://model.test/v1")
   assert.equal(body.platformBaseUrl, "https://platform.test")
@@ -706,6 +710,58 @@ test("POST /api/history counts failures as done, stops early and respects pages 
   assert.equal(defaultPages.body.ok, true)
 })
 
+test("history cursor skips unchanged payloads and reconstructs results in selection order", async (t) => {
+  const fx = setup(t)
+  let release
+  const firstAccount = new Promise((resolve) => { release = resolve })
+  t.after(() => release())
+  fx.platformHandler = async (path, call) => {
+    if (call.token === "token-a") {
+      await firstAccount
+      return { ok: false, message: "读取失败" }
+    }
+    const page = pageOf(path)
+    return { ok: true, data: { total: 200, list: Array.from({ length: 10 }, (_, index) => ({
+      id: `${page}-${index}`, created_at: "2026-12-26T00:00:00Z", status: "activated", points: 20,
+    })) } }
+  }
+  const { base } = await launch(t, { fx })
+  const started = await postJson(base, "/api/history", { keys: ["quwork-plus", "quwork-plus#1"], pages: 20 })
+  const path = `/api/tasks/${started.body.taskId}`
+  const first = await getJson(base, `${path}?since=0`)
+  assert.equal(first.status, 200)
+  assert.equal(first.body.running, true)
+  assert.equal(first.body.done, 1)
+  assert.equal(first.body.updates.length, 1)
+  assert.equal(first.body.updates[0].index, 1)
+  assert.equal(first.body.updates[0].result.data.length, 200)
+
+  const calls = fx.platformCalls.length
+  const snapshot = await getJson(base, path)
+  const noChange = await getJson(base, `${path}?since=${first.body.done}`)
+  assert.deepEqual(noChange.body, { ok: true, running: true, done: 1, total: 2, updates: [] })
+  assert.equal(fx.platformCalls.length, calls)
+  const originalBytes = Number(snapshot.headers.get("content-length"))
+  const deltaBytes = Number(noChange.headers.get("content-length"))
+  assert.ok(originalBytes >= 100 * deltaBytes, `${originalBytes} vs ${deltaBytes} response bytes`)
+  t.diagnostic(`unchanged poll with 200 buffered records: ${originalBytes} vs ${deltaBytes} response bytes`)
+  for (const invalid of ["", "-1", "0.5", "1e0", "2", "999999999999999999999999"]) {
+    assert.equal((await getJson(base, `${path}?since=${invalid}`)).status, 400)
+  }
+
+  release()
+  const finalSnapshot = await waitTask(base, started.body.taskId)
+  const final = await getJson(base, `${path}?since=${first.body.done}`)
+  assert.equal(final.body.running, false)
+  assert.equal(final.body.done, 2)
+  assert.deepEqual(final.body.updates, [{ index: 0, result: finalSnapshot.result[0] }])
+  assert.equal(finalSnapshot.result[0].ok, false)
+  const slots = []
+  for (const { index, result } of [...first.body.updates, ...final.body.updates]) slots[index] = result
+  assert.deepEqual(slots, finalSnapshot.result)
+  assert.deepEqual((await getJson(base, `${path}?since=0`)).body.updates, [...first.body.updates, ...final.body.updates])
+})
+
 test("POST /api/history selection, defaults, validation and task retention", async (t) => {
   const fx = setup(t)
   fx.runtime.store.write("settings", { port: 4492, autoRefresh: false, concurrency: 2, historyPages: 1 })
@@ -920,6 +976,12 @@ test("static routes serve only workspace assets, SPA fallback, and HEAD has no b
   assert.equal(js.status, 200)
   assert.match(String(js.headers.get("content-type")), /javascript/)
   assert.match(await js.text(), /workspace-js/)
+  for (const [name, marker] of [["account-status.mjs", "account-status"], ["csv.mjs", "csv"]]) {
+    const module = await fetch(`${fx.base}/${name}`)
+    assert.equal(module.status, 200)
+    assert.match(String(module.headers.get("content-type")), /javascript/)
+    assert.match(await module.text(), new RegExp(marker))
+  }
 
   const css = await fetch(`${fx.base}/workspace.css`)
   assert.equal(css.status, 200)
@@ -956,6 +1018,7 @@ test("missing static files return 404 and unknown APIs return 404 with strict me
   const html = await fetch(`${fx.base}/`)
   assert.equal(html.status, 404)
   assert.equal((await fetch(`${fx.base}/workspace.js`)).status, 404)
+  assert.equal((await fetch(`${fx.base}/account-status.mjs`)).status, 404)
 
   assert.equal((await getJson(fx.base, "/api/nope")).status, 404)
   assert.equal((await postJson(fx.base, "/api/nope", {})).status, 404)
@@ -1103,6 +1166,128 @@ test("startWorkspace falls back to the next two ports and persists the chosen po
   const settings = JSON.parse(readFileSync(join(fx.dir, "quwork-plus-settings.json"), "utf8"))
   assert.equal(settings.port, start + 1)
   await workspace.close()
+})
+
+test("Magpie workspace never silently switches away from its configured port", async (t) => {
+  const fx = setup(t)
+  const port = await findConsecutiveFree(2)
+  const blocker = await occupy(port)
+  t.after(() => closeNet(blocker))
+  const result = await QuWorkPlusWorkspace({ directory: fx.dir }, { port, runtime: fx.runtime, log: { warn() {} } })
+  t.after(result.close)
+  assert.equal(result.ok, false, `host requested ${port}, but workspace listens on ${result.port}`)
+  assert.equal(result.port, 0)
+  assert.match(result.reason, new RegExp(String(port)))
+})
+
+test("Magpie workspace binds configured port over stale stored port without rewriting standalone settings", async (t) => {
+  const fx = setup(t)
+  const staticDir = staticFixture(t)
+  const stalePort = await findConsecutiveFree(2)
+  const managedPort = stalePort + 1
+  const blocker = await occupy(stalePort)
+  t.after(() => closeNet(blocker))
+  fx.runtime.store.write("settings", { port: stalePort, autoRefresh: true, concurrency: 4, historyPages: 2 })
+  const writesBefore = fx.writeNames.length
+  const workspace = await QuWorkPlusWorkspace(
+    { directory: fx.dir },
+    {
+      port: managedPort, runtime: fx.runtime, staticDir, log: { warn() {} },
+      modelBaseUrl: "https://m.test", platformBaseUrl: "https://p.test",
+    },
+  )
+  t.after(workspace.close)
+  assert.equal(workspace.ok, true)
+  assert.equal(workspace.port, managedPort)
+  const base = `http://127.0.0.1:${managedPort}`
+  const state = await getJson(base, "/api/state")
+  assert.equal(state.status, 200)
+  assert.equal(state.body.portManaged, true)
+  assert.deepEqual(state.body.settings, { port: managedPort, autoRefresh: true, concurrency: 4, historyPages: 2 })
+  const settings = await getJson(base, "/api/settings")
+  assert.equal(settings.status, 200)
+  assert.equal(settings.body.portManaged, true)
+  assert.deepEqual(settings.body.settings, { port: managedPort, autoRefresh: true, concurrency: 4, historyPages: 2 })
+  const stored = JSON.parse(readFileSync(join(fx.dir, "quwork-plus-settings.json"), "utf8"))
+  assert.deepEqual(stored, { port: stalePort, autoRefresh: true, concurrency: 4, historyPages: 2 })
+  assert.equal(fx.writeNames.length, writesBefore)
+  assert.equal(fx.platformCalls.length, 0)
+})
+
+test("Magpie workspace accepts trimmed signed decimal port strings and rebinds on restart", async (t) => {
+  const fx = setup(t)
+  const staticDir = staticFixture(t)
+  const port = await findConsecutiveFree(1)
+  const first = await QuWorkPlusWorkspace(
+    { directory: fx.dir },
+    { port: `\u0085 +${port} \u0085`, runtime: fx.runtime, staticDir, log: { warn() {} } },
+  )
+  assert.equal(first.ok, true)
+  assert.equal(first.port, port)
+  const initial = await getJson(`http://127.0.0.1:${port}`, "/api/state")
+  assert.equal(initial.status, 200)
+  assert.equal(initial.body.portManaged, true)
+  assert.equal(initial.body.settings.port, port)
+  await first.close()
+  assert.equal(existsSync(join(fx.dir, "quwork-plus-settings.json")), false)
+  assert.equal(fx.writeNames.includes("settings"), false)
+
+  const second = await QuWorkPlusWorkspace(
+    { directory: fx.dir },
+    { port: String(port), runtime: fx.runtime, staticDir, log: { warn() {} } },
+  )
+  t.after(second.close)
+  assert.equal(second.ok, true)
+  assert.equal(second.port, port)
+  const again = await getJson(`http://127.0.0.1:${port}`, "/api/settings")
+  assert.equal(again.status, 200)
+  assert.equal(again.body.portManaged, true)
+  assert.equal(again.body.settings.port, port)
+})
+
+test("Magpie workspace rejects port changes but saves other settings without replacing stored port", async (t) => {
+  const fx = setup(t)
+  const staticDir = staticFixture(t)
+  const storedPort = await findConsecutiveFree(2)
+  const managedPort = storedPort + 1
+  fx.runtime.store.write("settings", { port: storedPort, autoRefresh: false, concurrency: 2, historyPages: 3 })
+  const workspace = await QuWorkPlusWorkspace(
+    { directory: fx.dir },
+    { port: managedPort, runtime: fx.runtime, staticDir, log: { warn() {} } },
+  )
+  t.after(workspace.close)
+  assert.equal(workspace.ok, true)
+  const base = `http://127.0.0.1:${managedPort}`
+  const writesBefore = fx.writeNames.length
+  for (const port of [managedPort + 1, storedPort]) {
+    const rejected = await postJson(base, "/api/settings", { port })
+    assert.equal(rejected.status, 400, `port=${port}`)
+    assert.equal(rejected.body.ok, false)
+  }
+  assert.equal(fx.writeNames.length, writesBefore)
+  const unchanged = await getJson(base, "/api/settings")
+  assert.equal(unchanged.body.portManaged, true)
+  assert.equal(unchanged.body.settings.port, managedPort)
+
+  const saved = await postJson(base, "/api/settings", { port: managedPort, concurrency: 5 })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.body.ok, true)
+  assert.equal(saved.body.portManaged, true)
+  assert.equal(saved.body.settings.port, managedPort)
+  assert.equal(saved.body.settings.concurrency, 5)
+  const file = JSON.parse(readFileSync(join(fx.dir, "quwork-plus-settings.json"), "utf8"))
+  assert.deepEqual(file, { port: storedPort, autoRefresh: false, concurrency: 5, historyPages: 3 })
+  const savedElsewhere = await postJson(base, "/api/settings", { autoRefresh: true })
+  assert.equal(savedElsewhere.status, 200)
+  assert.equal(savedElsewhere.body.portManaged, true)
+  assert.equal(savedElsewhere.body.settings.port, managedPort)
+  assert.equal(savedElsewhere.body.settings.autoRefresh, true)
+  const after = JSON.parse(readFileSync(join(fx.dir, "quwork-plus-settings.json"), "utf8"))
+  assert.equal(after.port, storedPort)
+  assert.equal(after.autoRefresh, true)
+  const state = await getJson(base, "/api/state")
+  assert.equal(state.body.portManaged, true)
+  assert.equal(state.body.settings.port, managedPort)
 })
 
 test("autoRefresh host option is the default while saved settings override it", async (t) => {

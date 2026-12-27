@@ -1,6 +1,6 @@
 {
   "name": "magpie-quwork-plus",
-  "version": "1.0.1",
+  "version": "1.1.0",
   "description": "Magpie provider plugin for QuWork models, multi-account sign-in, credits and benefits.",
   "keywords": ["magpie", "magpie-plugin", "opencode", "opencode-plugin", "auth", "provider", "quwork"],
   "repository": {

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
+import { runInNewContext } from "node:vm";
 
 const read = (name) => readFileSync(new URL(`../console/${name}`, import.meta.url), "utf8");
 const html = read("workspace.html");
@@ -13,6 +14,7 @@ test("workspace 引用的 DOM id 与 data-act 全部存在", () => {
   const ids = new Set([...js.matchAll(/\$\("([a-z0-9-]+)"\)/gi)].map((m) => m[1]));
   for (const id of ["invite-pick", "benefit-pick", ...ids]) assert.ok(html.includes(`id="${id}"`), `missing #${id}`);
   for (const body of ["acct-body", "invite-body", "reward-body", "gifts-body"]) assert.ok(html.includes(`id="${body}"`), `missing #${body}`);
+  assert.match(html, /id="btn-history-export"[^>]*data-act="historyExport"/);
   const acts = new Set([...html.matchAll(/data-act="([a-zA-Z]+)"/g)].map((m) => m[1]));
   for (const act of acts) assert.match(js, new RegExp(`\\b${act}:`), `missing action ${act}`);
 });
@@ -82,4 +84,33 @@ test("入口桥接读取宿主端口与服务并保留手动链接和 meta 兜�
   assert.match(bridge, /options\?\.get\?\.\(\)/);
   assert.match(bridge, /new URL\(service, location\.href\)/);
   assert.match(bridge, /location\.replace\(target\)/);
+});
+
+async function navigate(magpie) {
+  const link = {}, meta = { setAttribute(name, value) { this[name] = value; } };
+  const target = await new Promise((replace) => {
+    runInNewContext(bridge, {
+      URL,
+      window: { magpie },
+      document: { getElementById: (id) => ({ "entry-manual": link, "entry-refresh": meta })[id] },
+      location: { href: "http://127.0.0.1:3499/plugins/example/entry.html", replace },
+      setTimeout: (callback, ms) => { if (ms === 400) queueMicrotask(callback); },
+    });
+  });
+  assert.equal(link.href, target);
+  assert.equal(meta.content, `5;url=${target}`);
+  return target;
+}
+
+test("桌面入口按 Magpie 十进制端口规则跳转", { timeout: 1000 }, async () => {
+  for (const [port, expected] of [[14577, 14577], [" +14578 ", 14578], ["\u008514579\u0085", 14579], [true, 4492], ["0x38f1", 4492], ["1e4", 4492], ["\ufeff14579", 4492], [0, 4492], [65536, 4492], [undefined, 4492]]) {
+    assert.equal(await navigate({ options: { get: async () => ({ port }) } }), `http://127.0.0.1:${expected}/`, JSON.stringify(port));
+  }
+});
+
+test("Web 入口使用宿主服务地址，无需等待桌面端口选项", { timeout: 1000 }, async () => {
+  let reads = 0;
+  const target = await navigate({ service: "./_magpie/service/", options: { get: async () => { reads++; return { port: 14577 }; } } });
+  assert.equal(target, "http://127.0.0.1:3499/plugins/example/_magpie/service/");
+  assert.equal(reads, 0);
 });

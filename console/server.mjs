@@ -11,8 +11,9 @@ import { makeRuntime, MODEL_BASE, PLATFORM_BASE, DEFAULT_INVITE } from "../core/
 const HERE = dirname(fileURLToPath(import.meta.url))
 const INVITE_CODE = DEFAULT_INVITE
 const DEFAULT_SETTINGS = Object.freeze({ port: 4492, autoRefresh: false, concurrency: 2, historyPages: 3 })
+const validPort = (value) => Number.isInteger(value) && value >= 1 && value <= 65535
 const SETTINGS_RULES = Object.freeze({
-  port: (v) => Number.isInteger(v) && v > 0 && v < 65536,
+  port: validPort,
   autoRefresh: (v) => typeof v === "boolean",
   concurrency: (v) => Number.isInteger(v) && v >= 1 && v <= 64,
   historyPages: (v) => Number.isInteger(v) && v >= 1 && v <= 20,
@@ -21,6 +22,8 @@ const CACHE_FIELDS = Object.freeze(["credits", "invite", "reward", "gifts"])
 const STATIC_TYPES = Object.freeze({
   "workspace.html": "text/html; charset=utf-8",
   "workspace.js": "text/javascript; charset=utf-8",
+  "account-status.mjs": "text/javascript; charset=utf-8",
+  "csv.mjs": "text/javascript; charset=utf-8",
   "workspace.css": "text/css; charset=utf-8",
 })
 const WECHAT_TTL_MS = 10 * 60 * 1000
@@ -220,13 +223,15 @@ export function createWorkspace(options = {}) {
 
   const explicitModelBase = options.modelBaseUrl ?? options.baseUrl
   const settingsBase = typeof options.autoRefresh === "boolean" ? { ...DEFAULT_SETTINGS, autoRefresh: options.autoRefresh } : DEFAULT_SETTINGS
+  const managedPort = validPort(options.managedPort) ? options.managedPort : null
 
   const rt = options.runtime ?? makeRuntime({ ...options, directory, now })
   const baseUrls = {
     modelBaseUrl: String(explicitModelBase ?? rt.modelBaseUrl ?? MODEL_BASE),
     platformBaseUrl: String(options.platformBaseUrl ?? rt.platformBaseUrl ?? PLATFORM_BASE),
   }
-  const readSettings = () => ({ ...settingsBase, ...pickSettings(rt.store.read("settings", {}), false) })
+  const readStoredSettings = () => ({ ...settingsBase, ...pickSettings(rt.store.read("settings", {}), false) })
+  const readSettings = () => (managedPort ? { ...readStoredSettings(), port: managedPort } : readStoredSettings())
   const mutateCache = (mutate) => {
     const cache = readCache(rt)
     mutate(cache)
@@ -263,16 +268,29 @@ export function createWorkspace(options = {}) {
     return {
       ok: true, accounts, cache: cacheView, settings: readSettings(), inviteCode: INVITE_CODE,
       ...baseUrls, settingsPath,
+      ...(managedPort ? { portManaged: true } : {}),
     }
   }
 
-  const settingsGet = () => ({ ok: true, settings: readSettings(), settingsPath })
+  const settingsGet = () => ({
+    ok: true, settings: readSettings(), settingsPath,
+    ...(managedPort ? { portManaged: true } : {}),
+  })
 
   const settingsSave = async (input) => {
     const patch = pickSettings(input, true)
-    const settings = { ...readSettings(), ...patch }
+    if (managedPort) {
+      if (has(patch, "port") && patch.port !== managedPort) {
+        throw httpError(400, `端口由 Magpie 配置管理，当前为 ${managedPort}`)
+      }
+      delete patch.port
+    }
+    const settings = { ...readStoredSettings(), ...patch }
     rt.store.write("settings", settings)
-    return { ok: true, settings, settingsPath }
+    return {
+      ok: true, settings: managedPort ? { ...settings, port: managedPort } : settings, settingsPath,
+      ...(managedPort ? { portManaged: true } : {}),
+    }
   }
 
   const accountsImport = async (input) => {
@@ -382,29 +400,38 @@ export function createWorkspace(options = {}) {
       if (!Number.isInteger(input.pages) || input.pages < 1 || input.pages > 20) throw httpError(400, "pages 必须是 1-20 的整数")
       pages = input.pages
     }
-    const task = { id: randomBytes(8).toString("hex"), running: selected.length > 0, done: 0, total: selected.length, slots: new Array(selected.length) }
+    const task = { id: randomBytes(8).toString("hex"), running: selected.length > 0, slots: new Array(selected.length), completed: [] }
     tasks.set(task.id, task)
     trimTasks()
     if (selected.length > 0) {
       const signal = lifecycle.signal
+      const complete = (index, result) => {
+        if (task.slots[index]) return
+        task.slots[index] = result
+        task.completed.push(index)
+      }
       void runPool(selected, settings.concurrency, async (account, index) => {
-        task.slots[index] = await fetchHistory(rt, account, pages, signal)
-        task.done += 1
+        complete(index, await fetchHistory(rt, account, pages, signal))
       }, signal).catch(() => {}).finally(() => {
         for (let index = 0; index < task.slots.length; index += 1) {
-          if (!task.slots[index]) task.slots[index] = { key: selected[index].key, ok: false, data: [], message: "任务已中止" }
+          if (!task.slots[index]) complete(index, { key: selected[index].key, ok: false, data: [], message: "任务已中止" })
         }
-        task.done = task.total
         task.running = false
       })
     }
     return { ok: true, taskId: task.id }
   }
 
-  const taskState = (id) => {
-    const task = tasks.get(String(id ?? ""))
+  const taskState = (id, since) => {
+    const task = tasks.get(id)
     if (!task) return null
-    return { ok: true, running: task.running, done: task.done, total: task.total, result: task.slots.filter(Boolean) }
+    const state = { ok: true, running: task.running, done: task.completed.length, total: task.slots.length }
+    if (since === null) return { ...state, result: task.slots.filter(Boolean) }
+    const cursor = Number(since)
+    if (!/^(?:0|[1-9][0-9]*)$/.test(since) || !Number.isSafeInteger(cursor) || cursor > state.done) {
+      throw httpError(400, "邀请记录游标无效")
+    }
+    return { ...state, updates: task.completed.slice(cursor).map((index) => ({ index, result: task.slots[index] })) }
   }
 
   const wechatStart = async (input) => {
@@ -462,7 +489,7 @@ export function createWorkspace(options = {}) {
   const handle = async (req, res) => {
     const method = req.method ?? "GET"
     const head = method === "HEAD"
-    const path = new URL(req.url ?? "/", "http://127.0.0.1").pathname
+    const { pathname: path, searchParams } = new URL(req.url ?? "/", "http://127.0.0.1")
     const pna = req.headers["access-control-request-private-network"] === "true"
     const origin = typeof req.headers.origin === "string" ? req.headers.origin.trim() : ""
     const originAllowed = isAllowedOrigin(origin, extraOrigins)
@@ -487,8 +514,9 @@ export function createWorkspace(options = {}) {
       if (path === "/api/settings") return json(200, await settingsGet())
       const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(path)
       if (taskMatch) {
-        let state = null
-        try { state = taskState(decodeURIComponent(taskMatch[1])) } catch { /* malformed id */ }
+        let id
+        try { id = decodeURIComponent(taskMatch[1]) } catch { return json(404, fail("未知任务")) }
+        const state = taskState(id, searchParams.get("since"))
         return state ? json(200, state) : json(404, fail("未知任务"))
       }
       if (path.startsWith("/api/")) return json(404, fail("未知接口"))
@@ -522,18 +550,19 @@ export function createWorkspace(options = {}) {
 
 export async function startWorkspace(input = {}, options = {}) {
   const directory = String(input?.directory ?? options?.directory ?? "").trim()
+  const managedPort = validPort(options.managedPort) ? options.managedPort : null
   const config = { ...options, directory }
-  const runtime = options.runtime ?? makeRuntime({ ...options, directory })
-  const stored = sanitizeSettings(runtime.store.read("settings", {}))
+  const runtime = options.runtime ?? makeRuntime(config)
   const explicit = options.port
-  const start = explicit === 0 ? 0 : Number.isInteger(explicit) && explicit > 0 && explicit < 65536 ? explicit : stored.port
-  const candidates = start === 0 ? [0] : [start, start + 1, start + 2].filter((port) => port < 65536)
+  const start = managedPort ?? (explicit === 0 || validPort(explicit) ? explicit : sanitizeSettings(runtime.store.read("settings", {})).port)
+  const candidates = managedPort || start === 0 ? [start] : [start, start + 1, start + 2].filter((port) => port < 65536)
+  const log = options.log ?? console
   let lastReason = ""
   for (const port of candidates) {
     const server = createWorkspace({ ...config, runtime })
     const outcome = await listenOnce(server, port)
     if (outcome.ok) {
-      if (start > 0 && outcome.port > 0) runtime.store.write("settings", { ...pickSettings(runtime.store.read("settings", {}), false), port: outcome.port })
+      if (!managedPort && start > 0 && outcome.port > 0) runtime.store.write("settings", { ...pickSettings(runtime.store.read("settings", {}), false), port: outcome.port })
       const close = () => new Promise((done) => {
         server.close(() => done())
         server.closeAllConnections?.()
@@ -541,7 +570,11 @@ export async function startWorkspace(input = {}, options = {}) {
       return { ok: true, port: outcome.port, close }
     }
     lastReason = outcome.reason
-    if (!outcome.inUse) return { ok: false, port: 0, close: async () => {}, reason: outcome.reason }
+    if (!outcome.inUse) break
   }
-  return { ok: false, port: 0, close: async () => {}, reason: lastReason || `${start}~${start + 2} 都被占用` }
+  const reason = managedPort
+    ? `Magpie 工作台端口 ${managedPort} 不可用: ${lastReason || "监听失败"}`
+    : lastReason || `${start}~${start + 2} 都被占用`
+  if (managedPort) log?.warn?.(`quwork-plus workspace: ${reason}`)
+  return { ok: false, port: 0, close: async () => {}, reason }
 }

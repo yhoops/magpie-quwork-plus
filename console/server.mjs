@@ -11,8 +11,9 @@ import { makeRuntime, MODEL_BASE, PLATFORM_BASE, DEFAULT_INVITE } from "../core/
 const HERE = dirname(fileURLToPath(import.meta.url))
 const INVITE_CODE = DEFAULT_INVITE
 const DEFAULT_SETTINGS = Object.freeze({ port: 4492, autoRefresh: false, concurrency: 2, historyPages: 3 })
+const validPort = (value) => Number.isInteger(value) && value >= 1 && value <= 65535
 const SETTINGS_RULES = Object.freeze({
-  port: (v) => Number.isInteger(v) && v > 0 && v < 65536,
+  port: validPort,
   autoRefresh: (v) => typeof v === "boolean",
   concurrency: (v) => Number.isInteger(v) && v >= 1 && v <= 64,
   historyPages: (v) => Number.isInteger(v) && v >= 1 && v <= 20,
@@ -220,13 +221,15 @@ export function createWorkspace(options = {}) {
 
   const explicitModelBase = options.modelBaseUrl ?? options.baseUrl
   const settingsBase = typeof options.autoRefresh === "boolean" ? { ...DEFAULT_SETTINGS, autoRefresh: options.autoRefresh } : DEFAULT_SETTINGS
+  const managedPort = validPort(options.managedPort) ? options.managedPort : null
 
   const rt = options.runtime ?? makeRuntime({ ...options, directory, now })
   const baseUrls = {
     modelBaseUrl: String(explicitModelBase ?? rt.modelBaseUrl ?? MODEL_BASE),
     platformBaseUrl: String(options.platformBaseUrl ?? rt.platformBaseUrl ?? PLATFORM_BASE),
   }
-  const readSettings = () => ({ ...settingsBase, ...pickSettings(rt.store.read("settings", {}), false) })
+  const readStoredSettings = () => ({ ...settingsBase, ...pickSettings(rt.store.read("settings", {}), false) })
+  const readSettings = () => (managedPort ? { ...readStoredSettings(), port: managedPort } : readStoredSettings())
   const mutateCache = (mutate) => {
     const cache = readCache(rt)
     mutate(cache)
@@ -263,16 +266,29 @@ export function createWorkspace(options = {}) {
     return {
       ok: true, accounts, cache: cacheView, settings: readSettings(), inviteCode: INVITE_CODE,
       ...baseUrls, settingsPath,
+      ...(managedPort ? { portManaged: true } : {}),
     }
   }
 
-  const settingsGet = () => ({ ok: true, settings: readSettings(), settingsPath })
+  const settingsGet = () => ({
+    ok: true, settings: readSettings(), settingsPath,
+    ...(managedPort ? { portManaged: true } : {}),
+  })
 
   const settingsSave = async (input) => {
     const patch = pickSettings(input, true)
-    const settings = { ...readSettings(), ...patch }
+    if (managedPort) {
+      if (has(patch, "port") && patch.port !== managedPort) {
+        throw httpError(400, `端口由 Magpie 配置管理，当前为 ${managedPort}`)
+      }
+      delete patch.port
+    }
+    const settings = { ...readStoredSettings(), ...patch }
     rt.store.write("settings", settings)
-    return { ok: true, settings, settingsPath }
+    return {
+      ok: true, settings: managedPort ? { ...settings, port: managedPort } : settings, settingsPath,
+      ...(managedPort ? { portManaged: true } : {}),
+    }
   }
 
   const accountsImport = async (input) => {
@@ -522,18 +538,19 @@ export function createWorkspace(options = {}) {
 
 export async function startWorkspace(input = {}, options = {}) {
   const directory = String(input?.directory ?? options?.directory ?? "").trim()
+  const managedPort = validPort(options.managedPort) ? options.managedPort : null
   const config = { ...options, directory }
-  const runtime = options.runtime ?? makeRuntime({ ...options, directory })
-  const stored = sanitizeSettings(runtime.store.read("settings", {}))
+  const runtime = options.runtime ?? makeRuntime(config)
   const explicit = options.port
-  const start = explicit === 0 ? 0 : Number.isInteger(explicit) && explicit > 0 && explicit < 65536 ? explicit : stored.port
-  const candidates = start === 0 ? [0] : [start, start + 1, start + 2].filter((port) => port < 65536)
+  const start = managedPort ?? (explicit === 0 || validPort(explicit) ? explicit : sanitizeSettings(runtime.store.read("settings", {})).port)
+  const candidates = managedPort || start === 0 ? [start] : [start, start + 1, start + 2].filter((port) => port < 65536)
+  const log = options.log ?? console
   let lastReason = ""
   for (const port of candidates) {
     const server = createWorkspace({ ...config, runtime })
     const outcome = await listenOnce(server, port)
     if (outcome.ok) {
-      if (start > 0 && outcome.port > 0) runtime.store.write("settings", { ...pickSettings(runtime.store.read("settings", {}), false), port: outcome.port })
+      if (!managedPort && start > 0 && outcome.port > 0) runtime.store.write("settings", { ...pickSettings(runtime.store.read("settings", {}), false), port: outcome.port })
       const close = () => new Promise((done) => {
         server.close(() => done())
         server.closeAllConnections?.()
@@ -541,7 +558,11 @@ export async function startWorkspace(input = {}, options = {}) {
       return { ok: true, port: outcome.port, close }
     }
     lastReason = outcome.reason
-    if (!outcome.inUse) return { ok: false, port: 0, close: async () => {}, reason: outcome.reason }
+    if (!outcome.inUse) break
   }
-  return { ok: false, port: 0, close: async () => {}, reason: lastReason || `${start}~${start + 2} 都被占用` }
+  const reason = managedPort
+    ? `Magpie 工作台端口 ${managedPort} 不可用: ${lastReason || "监听失败"}`
+    : lastReason || `${start}~${start + 2} 都被占用`
+  if (managedPort) log?.warn?.(`quwork-plus workspace: ${reason}`)
+  return { ok: false, port: 0, close: async () => {}, reason }
 }

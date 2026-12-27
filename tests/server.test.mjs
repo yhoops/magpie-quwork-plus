@@ -6,6 +6,7 @@ import { join } from "node:path"
 import net from "node:net"
 
 import { createWorkspace, startWorkspace } from "../console/server.mjs"
+import { QuWorkPlusWorkspace } from "../plugin.mjs"
 
 const CLOCK = 1_700_000_000_000
 
@@ -240,6 +241,7 @@ test("GET /api/state returns account summaries, cache, settings and zero upstrea
   const { status, body } = await getJson(fx.base, "/api/state")
   assert.equal(status, 200)
   assert.equal(body.ok, true)
+  assert.equal("portManaged" in body, false)
   assert.equal(body.inviteCode, "440597")
   assert.equal(body.modelBaseUrl, "https://model.test/v1")
   assert.equal(body.platformBaseUrl, "https://platform.test")
@@ -1103,6 +1105,128 @@ test("startWorkspace falls back to the next two ports and persists the chosen po
   const settings = JSON.parse(readFileSync(join(fx.dir, "quwork-plus-settings.json"), "utf8"))
   assert.equal(settings.port, start + 1)
   await workspace.close()
+})
+
+test("Magpie workspace never silently switches away from its configured port", async (t) => {
+  const fx = setup(t)
+  const port = await findConsecutiveFree(2)
+  const blocker = await occupy(port)
+  t.after(() => closeNet(blocker))
+  const result = await QuWorkPlusWorkspace({ directory: fx.dir }, { port, runtime: fx.runtime, log: { warn() {} } })
+  t.after(result.close)
+  assert.equal(result.ok, false, `host requested ${port}, but workspace listens on ${result.port}`)
+  assert.equal(result.port, 0)
+  assert.match(result.reason, new RegExp(String(port)))
+})
+
+test("Magpie workspace binds configured port over stale stored port without rewriting standalone settings", async (t) => {
+  const fx = setup(t)
+  const staticDir = staticFixture(t)
+  const stalePort = await findConsecutiveFree(2)
+  const managedPort = stalePort + 1
+  const blocker = await occupy(stalePort)
+  t.after(() => closeNet(blocker))
+  fx.runtime.store.write("settings", { port: stalePort, autoRefresh: true, concurrency: 4, historyPages: 2 })
+  const writesBefore = fx.writeNames.length
+  const workspace = await QuWorkPlusWorkspace(
+    { directory: fx.dir },
+    {
+      port: managedPort, runtime: fx.runtime, staticDir, log: { warn() {} },
+      modelBaseUrl: "https://m.test", platformBaseUrl: "https://p.test",
+    },
+  )
+  t.after(workspace.close)
+  assert.equal(workspace.ok, true)
+  assert.equal(workspace.port, managedPort)
+  const base = `http://127.0.0.1:${managedPort}`
+  const state = await getJson(base, "/api/state")
+  assert.equal(state.status, 200)
+  assert.equal(state.body.portManaged, true)
+  assert.deepEqual(state.body.settings, { port: managedPort, autoRefresh: true, concurrency: 4, historyPages: 2 })
+  const settings = await getJson(base, "/api/settings")
+  assert.equal(settings.status, 200)
+  assert.equal(settings.body.portManaged, true)
+  assert.deepEqual(settings.body.settings, { port: managedPort, autoRefresh: true, concurrency: 4, historyPages: 2 })
+  const stored = JSON.parse(readFileSync(join(fx.dir, "quwork-plus-settings.json"), "utf8"))
+  assert.deepEqual(stored, { port: stalePort, autoRefresh: true, concurrency: 4, historyPages: 2 })
+  assert.equal(fx.writeNames.length, writesBefore)
+  assert.equal(fx.platformCalls.length, 0)
+})
+
+test("Magpie workspace accepts trimmed signed decimal port strings and rebinds on restart", async (t) => {
+  const fx = setup(t)
+  const staticDir = staticFixture(t)
+  const port = await findConsecutiveFree(1)
+  const first = await QuWorkPlusWorkspace(
+    { directory: fx.dir },
+    { port: `\u0085 +${port} \u0085`, runtime: fx.runtime, staticDir, log: { warn() {} } },
+  )
+  assert.equal(first.ok, true)
+  assert.equal(first.port, port)
+  const initial = await getJson(`http://127.0.0.1:${port}`, "/api/state")
+  assert.equal(initial.status, 200)
+  assert.equal(initial.body.portManaged, true)
+  assert.equal(initial.body.settings.port, port)
+  await first.close()
+  assert.equal(existsSync(join(fx.dir, "quwork-plus-settings.json")), false)
+  assert.equal(fx.writeNames.includes("settings"), false)
+
+  const second = await QuWorkPlusWorkspace(
+    { directory: fx.dir },
+    { port: String(port), runtime: fx.runtime, staticDir, log: { warn() {} } },
+  )
+  t.after(second.close)
+  assert.equal(second.ok, true)
+  assert.equal(second.port, port)
+  const again = await getJson(`http://127.0.0.1:${port}`, "/api/settings")
+  assert.equal(again.status, 200)
+  assert.equal(again.body.portManaged, true)
+  assert.equal(again.body.settings.port, port)
+})
+
+test("Magpie workspace rejects port changes but saves other settings without replacing stored port", async (t) => {
+  const fx = setup(t)
+  const staticDir = staticFixture(t)
+  const storedPort = await findConsecutiveFree(2)
+  const managedPort = storedPort + 1
+  fx.runtime.store.write("settings", { port: storedPort, autoRefresh: false, concurrency: 2, historyPages: 3 })
+  const workspace = await QuWorkPlusWorkspace(
+    { directory: fx.dir },
+    { port: managedPort, runtime: fx.runtime, staticDir, log: { warn() {} } },
+  )
+  t.after(workspace.close)
+  assert.equal(workspace.ok, true)
+  const base = `http://127.0.0.1:${managedPort}`
+  const writesBefore = fx.writeNames.length
+  for (const port of [managedPort + 1, storedPort]) {
+    const rejected = await postJson(base, "/api/settings", { port })
+    assert.equal(rejected.status, 400, `port=${port}`)
+    assert.equal(rejected.body.ok, false)
+  }
+  assert.equal(fx.writeNames.length, writesBefore)
+  const unchanged = await getJson(base, "/api/settings")
+  assert.equal(unchanged.body.portManaged, true)
+  assert.equal(unchanged.body.settings.port, managedPort)
+
+  const saved = await postJson(base, "/api/settings", { port: managedPort, concurrency: 5 })
+  assert.equal(saved.status, 200)
+  assert.equal(saved.body.ok, true)
+  assert.equal(saved.body.portManaged, true)
+  assert.equal(saved.body.settings.port, managedPort)
+  assert.equal(saved.body.settings.concurrency, 5)
+  const file = JSON.parse(readFileSync(join(fx.dir, "quwork-plus-settings.json"), "utf8"))
+  assert.deepEqual(file, { port: storedPort, autoRefresh: false, concurrency: 5, historyPages: 3 })
+  const savedElsewhere = await postJson(base, "/api/settings", { autoRefresh: true })
+  assert.equal(savedElsewhere.status, 200)
+  assert.equal(savedElsewhere.body.portManaged, true)
+  assert.equal(savedElsewhere.body.settings.port, managedPort)
+  assert.equal(savedElsewhere.body.settings.autoRefresh, true)
+  const after = JSON.parse(readFileSync(join(fx.dir, "quwork-plus-settings.json"), "utf8"))
+  assert.equal(after.port, storedPort)
+  assert.equal(after.autoRefresh, true)
+  const state = await getJson(base, "/api/state")
+  assert.equal(state.body.portManaged, true)
+  assert.equal(state.body.settings.port, managedPort)
 })
 
 test("autoRefresh host option is the default while saved settings override it", async (t) => {

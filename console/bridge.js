@@ -13,7 +13,8 @@
     return window.magpie || null;
   }
   function portOf(options) {
-    const n = Number(options?.port);
+    const value = options?.port;
+    const n = typeof value === "string" ? Number(/^\p{White_Space}*([+-]?[0-9]+)\p{White_Space}*$/u.exec(value)?.[1]) : value;
     return Number.isInteger(n) && n >= 1 && n <= 65535 ? n : DEFAULT_PORT;
   }
   function serviceOf(service) {
@@ -26,8 +27,10 @@
     const bridge = await readBridge();
     let port = DEFAULT_PORT, service = "", note = "未检测到宿主桥接，正在打开本机面板";
     if (bridge) {
-      try { port = portOf(await limited(bridge.options?.get?.(), OPTIONS_MS)); } catch { port = DEFAULT_PORT; }
       try { service = serviceOf(bridge.service); } catch { service = ""; }
+      if (!service) {
+        try { port = portOf(await limited(bridge.options?.get?.(), OPTIONS_MS)); } catch { port = DEFAULT_PORT; }
+      }
       note = service ? "正在通过宿主转发进入面板" : `正在打开本机面板（端口 ${port}）`;
     }
     const target = service || `http://127.0.0.1:${port}/`, link = $("entry-manual"), meta = $("entry-refresh");

@@ -1,4 +1,4 @@
-import { ID, makeRuntime } from "./core/runtime.mjs"
+import { ID, makeRuntime, DEFAULT_PORT } from "./core/runtime.mjs"
 
 const AUTH_OPTIONS = [
   ["autorefresh", "打开工作台时刷新积分", "Refresh credits when the workspace opens", "打开工作台后自动拉取一次平台积分，默认关闭，不进行定时刷新。", "Fetch platform credits once when the workspace opens. Off by default."],
@@ -64,6 +64,12 @@ export const QuWorkPlusPlugin = async (input = {}, options = {}) => {
   }
 }
 
+const normalizeServicePort = (value) => {
+  // Match Magpie's TrimSpace and decimal Atoi, including the desktop bridge fallback.
+  const port = typeof value === "string" ? Number(/^\p{White_Space}*([+-]?[0-9]+)\p{White_Space}*$/u.exec(value)?.[1]) : value
+  return Number.isInteger(port) && port >= 1 && port <= 65535 ? port : DEFAULT_PORT
+}
+
 export const QuWorkPlusWorkspace = async (input = {}, options = {}) => {
   const { startWorkspace } = await import("./console/server.mjs")
   let autoRefresh
@@ -73,5 +79,7 @@ export const QuWorkPlusWorkspace = async (input = {}, options = {}) => {
   } catch {
     autoRefresh = undefined
   }
-  return startWorkspace(input, autoRefresh === undefined ? options : { ...options, autoRefresh })
+  const hosted = { ...options, managedPort: normalizeServicePort(options?.port) }
+  if (autoRefresh !== undefined) hosted.autoRefresh = autoRefresh
+  return startWorkspace(input, hosted)
 }

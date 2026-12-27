@@ -161,12 +161,12 @@
           <fieldset class="panel">
             <legend>运行设置</legend>
             <div class="two">
-              <label class="field"><span>端口（1–65535）</span><input id="set-port" name="port" type="number" inputmode="numeric" min="1" max="65535" step="1" required aria-describedby="port-hint"></label>
+              <label class="field"><span>端口（1–65535）</span><input id="set-port" name="port" type="number" inputmode="numeric" min="1" max="65535" step="1" required readonly aria-describedby="port-hint"></label>
               <label class="field"><span>并发数</span><input id="set-concurrency" name="concurrency" type="number" inputmode="numeric" min="1" step="1" required></label>
               <label class="field"><span>历史每账号页数</span><input id="set-historyPages" name="historyPages" type="number" inputmode="numeric" min="1" step="1" required></label>
               <label class="check field"><span><input id="set-autoRefresh" name="autoRefresh" type="checkbox"> 打开面板时自动刷新一次全部账号额度</span></label>
             </div>
-            <p id="port-hint" class="hint">只监听 127.0.0.1；端口被占用时依次尝试后续两个端口。</p>
+            <p id="port-hint" class="hint"></p>
             <p class="hint">自动刷新默认关闭，仅在打开面板后执行一次额度查询，不做定时刷新。并发数限制批量请求的并行数量。</p>
             <div class="actions">
               <button type="submit" class="btn primary" id="btn-settings-save">保存设置</button>

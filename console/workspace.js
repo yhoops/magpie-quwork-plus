@@ -6,13 +6,13 @@ const PAGE_COPY = {
   accounts: ["账号", "管理本机保存的 QuWork Plus 账号：搜索、选择后刷新额度、绑定微信或导入账号。"],
   invite: ["邀请", "查看邀请摘要、手动绑定邀请码，并按所选账号拉取邀请记录。"],
   benefit: ["权益", "查询签到状态、签到、月月送与数字订单兑换，只作用于所选账号。"],
-  settings: ["设置", "调整本机面板端口与批量刷新参数；上游地址与配置文件路径仅供查看。"],
+  settings: ["设置", "查看工作台端口，调整批量刷新参数。"],
 };
 const OUTCOME = { claimed: "签到成功", done: "今日已签到", ineligible: "不满足签到条件", inactive: "账号未激活或未绑定", captcha: "触发验证码校验", failed: "签到失败" };
 const REC_KNOWN = ["created_at", "createdAt", "phone", "invitee_phone", "status", "activated", "points", "reward_points"];
 const $ = (id) => document.getElementById(id);
 const S = {
-  accounts: [], cache: {}, settings: null, meta: {}, selected: new Set(), query: "", sort: "default", detailKey: "",
+  accounts: [], cache: {}, settings: null, portManaged: false, meta: {}, selected: new Set(), query: "", sort: "default", detailKey: "",
   wx: { key: "", url: "" }, busy: false, records: { taskId: "", running: false, done: 0, total: 0, result: [], page: 1, ctrl: null },
 };
 
@@ -261,7 +261,12 @@ async function pollHistory(ctrl, taskId) {
 
 function fillSettingsForm() {
   const s = S.settings || {};
-  $("set-port").value = s.port ?? 4492;
+  const port = $("set-port");
+  port.value = s.port ?? 4492;
+  port.readOnly = S.portManaged;
+  $("port-hint").textContent = S.portManaged
+    ? "端口由 Magpie 管理。要更改端口，请修改 QuWork Plus 的插件选项并重新加载插件。"
+    : "仅监听 127.0.0.1。端口在重启后生效；若被占用，会依次尝试后续两个端口。";
   $("set-concurrency").value = s.concurrency ?? 2;
   $("set-historyPages").value = s.historyPages ?? 3;
   $("set-autoRefresh").checked = s.autoRefresh === true;
@@ -320,6 +325,7 @@ function applyState(st) {
 }
 function applySettings(res) {
   if (res?.settings) S.settings = { ...(S.settings || {}), ...res.settings };
+  S.portManaged = res?.portManaged === true;
   if (res?.settingsPath) S.meta.settingsPath = res.settingsPath;
   fillSettingsForm();
 }
@@ -350,17 +356,19 @@ function executeAndReport(title, action, params = {}, all = false) {
 
 function saveSettings() {
   return runAction(async () => {
-    const body = { port: Number($("set-port").value), concurrency: Number($("set-concurrency").value), historyPages: Number($("set-historyPages").value), autoRefresh: $("set-autoRefresh").checked };
+    const body = { concurrency: Number($("set-concurrency").value), historyPages: Number($("set-historyPages").value), autoRefresh: $("set-autoRefresh").checked };
     const errs = [];
-    if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) errs.push("端口必须是 1–65535 的整数。");
+    if (!S.portManaged) {
+      body.port = Number($("set-port").value);
+      if (!Number.isInteger(body.port) || body.port < 1 || body.port > 65535) errs.push("端口必须是 1–65535 的整数。");
+    }
     if (!Number.isInteger(body.concurrency) || body.concurrency < 1) errs.push("并发数必须是正整数。");
     if (!Number.isInteger(body.historyPages) || body.historyPages < 1) errs.push("历史页数必须是正整数。");
     const status = $("settings-status");
     if (errs.length) { status.classList.add("bad"); status.textContent = "未保存：" + errs.join(" "); return notify("设置未保存", errs.map((text) => ({ bad: true, text })), "err"); }
     const d = await api("api/settings", { method: "POST", body });
-    S.settings = { ...S.settings, ...body, ...(d.settings || {}) };
-    if (d.settingsPath) S.meta.settingsPath = d.settingsPath;
-    fillSettingsForm(); renderMeta();
+    applySettings(d);
+    renderMeta();
     status.classList.remove("bad"); status.textContent = "已保存";
     const s = S.settings;
     notify("设置已保存", [{ text: `端口 ${s.port} · 并发 ${s.concurrency} · 历史每账号 ${s.historyPages} 页 · 自动刷新${s.autoRefresh ? "开启" : "关闭"}` }], "ok");

@@ -46,7 +46,8 @@ runtime.store.write("cache", {
 })
 runtime.store.write("settings", { port, autoRefresh: false, concurrency: 2, historyPages: 3 })
 
-const server = createWorkspace({ runtime, directory })
+const managedPort = process.argv.includes("--managed") ? port : undefined
+const server = createWorkspace({ runtime, directory, managedPort })
 let cleaned = false
 function cleanup() {
   if (!cleaned) rmSync(directory, { recursive: true, force: true })
